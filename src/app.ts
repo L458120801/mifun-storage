@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import Fastify, {
   type FastifyBaseLogger,
   type FastifyInstance,
+  type FastifyReply,
   type FastifyRequest,
 } from "fastify";
 import { timingSafeEqual } from "node:crypto";
@@ -19,6 +20,7 @@ export interface BuildAppOptions {
   fileService: FileService;
   maxUploadSize: number;
   adminToken: string;
+  webBasePath?: string;
   siteUrl?: string;
   aboutEnabled?: boolean;
   statisticsService?: StatisticsService;
@@ -29,28 +31,29 @@ export async function buildApp(
   options: BuildAppOptions,
 ): Promise<FastifyInstance> {
   const app = Fastify({ logger: options.logger ?? false });
+  const webBasePath = options.webBasePath ?? "";
+  const routePath = (path: string) => `${webBasePath}${path}`;
 
   app.addHook("onRequest", async (request, reply) => {
     const requestPath = request.url.split("?", 1)[0] ?? request.url;
+    const appPath =
+      webBasePath && requestPath.startsWith(`${webBasePath}/`)
+        ? requestPath.slice(webBasePath.length)
+        : requestPath;
     if (
       options.aboutEnabled === false &&
-      (requestPath === "/about" ||
-        requestPath === "/about.html" ||
-        requestPath === "/api/statistics" ||
-        requestPath === "/api/statistics/activity")
+      (appPath === "/about" ||
+        appPath === "/about.html" ||
+        appPath === "/api/statistics" ||
+        appPath === "/api/statistics/activity")
     ) {
-      return reply.code(404).send({
-        error: {
-          code: "ROUTE_NOT_FOUND",
-          message: "接口不存在",
-        },
-      });
+      return reply.code(444).send();
     }
     if (
       !options.adminToken ||
-      !request.url.startsWith("/api/") ||
+      !appPath.startsWith("/api/") ||
       ["GET", "HEAD", "OPTIONS"].includes(request.method) ||
-      isAnonymousWriteRequest(request.method, request.url)
+      isAnonymousWriteRequest(request.method, appPath)
     ) {
       return;
     }
@@ -150,38 +153,38 @@ export async function buildApp(
         options.adminToken,
       ),
   );
-  app.get("/api/admin/status", async () => ({
+  app.get(routePath("/api/admin/status"), async () => ({
     data: {
       required: Boolean(options.adminToken),
       aboutEnabled: options.aboutEnabled !== false,
       maxUploadSize: options.maxUploadSize,
     },
   }));
-  app.post("/api/admin/verify", async () => ({
+  app.post(routePath("/api/admin/verify"), async () => ({
     data: { authenticated: true },
   }));
   app.get(
-    "/api/storage-locations",
+    routePath("/api/storage-locations"),
     controller.listStorageLocations,
   );
   app.post(
-    "/api/storage-locations",
+    routePath("/api/storage-locations"),
     controller.createStorageLocation,
   );
   app.patch(
-    "/api/storage-locations/:id",
+    routePath("/api/storage-locations/:id"),
     controller.updateStorageLocation,
   );
   app.post(
-    "/api/storage-locations/:id/unlock",
+    routePath("/api/storage-locations/:id/unlock"),
     controller.unlockStorageLocation,
   );
   app.delete(
-    "/api/storage-locations/:id",
+    routePath("/api/storage-locations/:id"),
     controller.deleteStorageLocation,
   );
-  app.get("/api/tags", controller.listTags);
-  app.get("/api/statistics", async (request, reply) => {
+  app.get(routePath("/api/tags"), controller.listTags);
+  app.get(routePath("/api/statistics"), async (request, reply) => {
     if (!options.statisticsService) {
       throw new AppError(
         503,
@@ -201,7 +204,7 @@ export async function buildApp(
         ),
       );
   });
-  app.get("/api/statistics/activity", async (request, reply) => {
+  app.get(routePath("/api/statistics/activity"), async (request, reply) => {
     if (!options.statisticsService) {
       throw new AppError(
         503,
@@ -233,46 +236,61 @@ export async function buildApp(
       );
   });
   await app.register(createFileRoutes(controller), {
-    prefix: "/api/files",
+    prefix: routePath("/api/files"),
   });
 
-  app.get("/health", async () => ({ status: "ok" }));
+  app.get(routePath("/health"), async () => ({ status: "ok" }));
+
+  if (webBasePath) {
+    app.get(webBasePath, async (_request, reply) =>
+      reply.redirect(routePath("/"), 308),
+    );
+  }
 
   const aboutTemplate = await readFile(
     fileURLToPath(new URL("../web/about.html", import.meta.url)),
     "utf8",
   );
-  app.get("/about", async (request, reply) => {
+  const renderAboutPage = async (
+    request: FastifyRequest,
+    reply: FastifyReply,
+  ) => {
     const siteUrl = resolveSiteUrl(request, options.siteUrl);
-    const canonicalUrl = `${siteUrl}/about`;
+    const siteBaseUrl = siteUrl + webBasePath;
+    const canonicalUrl = siteBaseUrl + "/about";
     await reply
       .type("text/html; charset=utf-8")
       .send(
         aboutTemplate
           .replaceAll("__SEO_CANONICAL_URL__", canonicalUrl)
-          .replaceAll("__SEO_SITE_URL__", siteUrl)
-          .replaceAll("__SEO_IMAGE_URL__", `${siteUrl}/icon.png`),
+          .replaceAll("__SEO_SITE_URL__", siteBaseUrl)
+          .replaceAll("__SEO_IMAGE_URL__", siteBaseUrl + "/icon.png"),
+      );
+  };
+  app.get(routePath("/about"), renderAboutPage);
+
+  app.get(routePath("/robots.txt"), async (request, reply) => {
+    const siteUrl = resolveSiteUrl(request, options.siteUrl);
+    const siteBaseUrl = `${siteUrl}${webBasePath}`;
+    await reply
+      .type("text/plain; charset=utf-8")
+      .send(
+        `User-agent: *\nAllow: ${routePath("/")}\nSitemap: ${siteBaseUrl}/sitemap.xml\n`,
       );
   });
 
-  app.get("/robots.txt", async (request, reply) => {
+  app.get(routePath("/sitemap.xml"), async (request, reply) => {
     const siteUrl = resolveSiteUrl(request, options.siteUrl);
-    await reply
-      .type("text/plain; charset=utf-8")
-      .send(`User-agent: *\nAllow: /\nSitemap: ${siteUrl}/sitemap.xml\n`);
-  });
-
-  app.get("/sitemap.xml", async (request, reply) => {
-    const siteUrl = resolveSiteUrl(request, options.siteUrl);
+    const siteBaseUrl = `${siteUrl}${webBasePath}`;
     await reply
       .type("application/xml; charset=utf-8")
       .send(
         `<?xml version="1.0" encoding="UTF-8"?>\n` +
           `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` +
-          `<url><loc>${siteUrl}/</loc></url>` +
+          `<url><loc>${siteBaseUrl}/</loc></url>` +
           (options.aboutEnabled === false
             ? ""
-            : `<url><loc>${siteUrl}/about</loc></url>`) +
+            : `<url><loc>${siteBaseUrl}/about</loc></url>`) +
           `</urlset>`,
       );
   });
@@ -280,24 +298,20 @@ export async function buildApp(
   await app.register(fastifyStatic, {
     root: fileURLToPath(new URL("../web", import.meta.url)),
     index: "index.html",
+    prefix: routePath("/"),
     wildcard: false,
   });
   await app.register(fastifyStatic, {
     root: fileURLToPath(
       new URL("../node_modules/echarts/dist", import.meta.url),
     ),
-    prefix: "/vendor/",
+    prefix: routePath("/vendor/"),
     decorateReply: false,
     wildcard: false,
   });
 
   app.setNotFoundHandler(async (_request, reply) => {
-    await reply.code(404).send({
-      error: {
-        code: "ROUTE_NOT_FOUND",
-        message: "接口不存在",
-      },
-    });
+    await reply.code(444).send();
   });
 
   return app;
@@ -334,8 +348,7 @@ function hasValidAdminToken(
   );
 }
 
-function isAnonymousWriteRequest(method: string, url: string): boolean {
-  const path = url.split("?", 1)[0] ?? url;
+function isAnonymousWriteRequest(method: string, path: string): boolean {
   if (
     method === "PUT" &&
     /^\/api\/files\/[^/]+\/tags$/.test(path)

@@ -15,7 +15,11 @@ function createPage() {
   const refresh = vi.fn();
   const toast = vi.fn();
   const context = createContext({
-    window: { matchMedia: () => ({ matches: false }), addEventListener: vi.fn() },
+    window: {
+      location: { pathname: "/" },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: vi.fn(),
+    },
     document: {
       documentElement: { dataset: { theme: "light" } },
       getElementById: (id: string) => id === "content-area" ? container : null,

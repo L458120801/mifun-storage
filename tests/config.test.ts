@@ -13,9 +13,35 @@ describe("loadConfig", () => {
 
     expect(config.PORT).toBe(3000);
     expect(config.HOST).toBe("0.0.0.0");
+    expect(config.WEB_BASE_PATH).toBe("");
     expect(config.MAX_UPLOAD_SIZE).toBe(50 * 1024 * 1024);
     expect(config.MAX_DOWNLOAD_SIZE).toBe(20 * 1024 * 1024);
     expect(config.ADMIN_TOKEN).toBe("test-admin-token-with-at-least-32-characters");
+  });
+
+  it("规范化 Web 访问子路径并拒绝非路径值", () => {
+    const baseEnvironment = {
+      TELEGRAM_BOT_TOKEN: "token",
+      TELEGRAM_STORAGE_CHAT_ID: "-1001234567890",
+    };
+
+    expect(
+      loadConfig({ ...baseEnvironment, WEB_BASE_PATH: " /drive/ " })
+        .WEB_BASE_PATH,
+    ).toBe("/drive");
+    expect(
+      loadConfig({ ...baseEnvironment, WEB_BASE_PATH: "/drive/files" })
+        .WEB_BASE_PATH,
+    ).toBe("/drive/files");
+    expect(() =>
+      loadConfig({
+        ...baseEnvironment,
+        WEB_BASE_PATH: "https://storage.example.com",
+      }),
+    ).toThrow("WEB_BASE_PATH");
+    expect(() =>
+      loadConfig({ ...baseEnvironment, WEB_BASE_PATH: "/drive?admin" }),
+    ).toThrow("WEB_BASE_PATH");
   });
 
   it("拒绝无效的 chat id", () => {

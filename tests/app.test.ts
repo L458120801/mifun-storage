@@ -264,8 +264,8 @@ describe("HTTP 应用", () => {
     );
     expect(page.body).not.toContain("__SEO_");
     expect(page.body).toContain("emitActivityParticles");
-    expect(page.body).toContain("/vendor/echarts.min.js");
-    expect(page.body).toContain("/api/statistics/activity");
+    expect(page.body).toContain("vendor/echarts.min.js");
+    expect(page.body).toContain("api/statistics/activity");
     expect(page.body).toContain("历史新增");
     expect(page.body).toContain("folderFileMatrix");
     expect(page.body).toContain("matrixRows");
@@ -311,31 +311,124 @@ describe("HTTP 应用", () => {
       adminToken,
       siteUrl: "https://storage.example.com",
       aboutEnabled: false,
+      webBasePath: "/hidden",
     });
 
     const responses = await Promise.all([
-      app.inject({ method: "GET", url: "/about" }),
-      app.inject({ method: "GET", url: "/about.html" }),
-      app.inject({ method: "GET", url: "/api/statistics" }),
+      app.inject({ method: "GET", url: "/hidden/about" }),
+      app.inject({ method: "GET", url: "/hidden/about.html" }),
+      app.inject({ method: "GET", url: "/hidden/api/statistics" }),
       app.inject({
         method: "GET",
-        url: "/api/statistics/activity?after=0",
+        url: "/hidden/api/statistics/activity?after=0",
       }),
     ]);
     const status = await app.inject({
       method: "GET",
-      url: "/api/admin/status",
+      url: "/hidden/api/admin/status",
     });
     const sitemap = await app.inject({
       method: "GET",
-      url: "/sitemap.xml",
+      url: "/hidden/sitemap.xml",
     });
 
     expect(responses.map((response) => response.statusCode)).toEqual([
-      404, 404, 404, 404,
+      444, 444, 444, 444,
+    ]);
+    expect(responses.map((response) => response.body)).toEqual([
+      "", "", "", "",
     ]);
     expect(status.json().data.aboutEnabled).toBe(false);
     expect(sitemap.body).not.toContain("/about");
+  });
+
+  it("只在配置的 Web 子路径下开放应用路由", async () => {
+    app = await buildApp({
+      fileService,
+      maxUploadSize: 1024,
+      adminToken,
+      webBasePath: "/drive",
+      siteUrl: "https://storage.example.com",
+    });
+
+    const responses = await Promise.all([
+      app.inject({ method: "GET", url: "/" }),
+      app.inject({ method: "GET", url: "/health" }),
+      app.inject({ method: "GET", url: "/api/admin/status" }),
+      app.inject({ method: "GET", url: "/unknown/" }),
+      app.inject({ method: "GET", url: "/drive/unknown/" }),
+    ]);
+    const redirect = await app.inject({ method: "GET", url: "/drive" });
+    const page = await app.inject({ method: "GET", url: "/drive/" });
+    const about = await app.inject({ method: "GET", url: "/drive/about" });
+    const aboutAlias = await app.inject({
+      method: "GET",
+      url: "/drive/about.html",
+    });
+    const api = await app.inject({
+      method: "GET",
+      url: "/drive/api/admin/status",
+    });
+    const deniedWrite = await app.inject({
+      method: "DELETE",
+      url: "/drive/api/files/2",
+    });
+    const health = await app.inject({
+      method: "GET",
+      url: "/drive/health",
+    });
+    const robots = await app.inject({
+      method: "GET",
+      url: "/drive/robots.txt",
+    });
+    const sitemap = await app.inject({
+      method: "GET",
+      url: "/drive/sitemap.xml",
+    });
+    const asset = await app.inject({
+      method: "GET",
+      url: "/drive/icon.png",
+    });
+    const vendorAsset = await app.inject({
+      method: "GET",
+      url: "/drive/vendor/echarts.min.js",
+    });
+    const anonymousFolder = await app.inject({
+      method: "POST",
+      url: "/drive/api/files/folder",
+      payload: { name: "anonymous folder" },
+    });
+
+    expect(responses.map((response) => response.statusCode)).toEqual([
+      444, 444, 444, 444, 444,
+    ]);
+    expect(responses.map((response) => response.body)).toEqual([
+      "", "", "", "", "",
+    ]);
+    expect(redirect.statusCode).toBe(308);
+    expect(redirect.headers.location).toBe("/drive/");
+    expect(page.statusCode).toBe(200);
+    expect(page.body).toContain('href="./about"');
+    expect(page.body).toContain(".replace(/\\/index\\.html$/, '')");
+    expect(about.statusCode).toBe(200);
+    expect(about.body).toContain('<base href="./">');
+    expect(about.body).toContain(
+      'href="https://storage.example.com/drive/about"',
+    );
+    expect(about.body).toContain("api/statistics/activity");
+    expect(aboutAlias.statusCode).toBe(200);
+    expect(api.statusCode).toBe(200);
+    expect(deniedWrite.statusCode).toBe(401);
+    expect(health.statusCode).toBe(200);
+    expect(robots.body).toContain(
+      "Sitemap: https://storage.example.com/drive/sitemap.xml",
+    );
+    expect(sitemap.body).toContain(
+      "<loc>https://storage.example.com/drive/</loc>",
+    );
+    expect(asset.statusCode).toBe(200);
+    expect(vendorAsset.statusCode).toBe(200);
+    expect(anonymousFolder.statusCode).toBe(201);
   });
 
   it("从根路径提供文件管理页面", async () => {
@@ -355,7 +448,7 @@ describe("HTTP 应用", () => {
     expect(response.body).toContain(
       "<title>米饭云盘-小文件tg存储系统</title>",
     );
-    expect(response.body).toContain('href="/about"');
+    expect(response.body).toContain('href="./about"');
     expect(response.body).toContain('id="statistics-link"');
     expect(response.body).toContain("body.data.aboutEnabled === false");
     expect(response.body).toContain("#statistics-link,\n      #btn-admin-auth");

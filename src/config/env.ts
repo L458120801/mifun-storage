@@ -10,6 +10,23 @@ const envSchema = z.object({
     .default("development"),
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3_000),
+  WEB_BASE_PATH: z
+    .string()
+    .trim()
+    .default("")
+    .transform((value) => value.replace(/^\/+|\/+$/g, ""))
+    .refine(
+      (value) =>
+        value === "" ||
+        value.split("/").every(
+          (segment) =>
+            /^[A-Za-z0-9._~-]+$/.test(segment) &&
+            segment !== "." &&
+            segment !== "..",
+        ),
+      "必须是仅包含字母、数字、点、连字符、下划线、波浪号和斜杠的子路径",
+    )
+    .transform((value) => (value ? "/" + value : "")),
   SITE_URL: z
     .preprocess(
       (value) =>

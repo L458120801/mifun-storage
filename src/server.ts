@@ -32,6 +32,7 @@ const app = await buildApp({
   statisticsService,
   maxUploadSize: config.MAX_UPLOAD_SIZE,
   adminToken: config.ADMIN_TOKEN,
+  webBasePath: config.WEB_BASE_PATH,
   siteUrl: config.SITE_URL,
   aboutEnabled: config.ABOUT_ENABLED,
   logger: true,

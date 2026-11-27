@@ -2,6 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
+  <base href="./">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark light">
   <title>文件存储统计与格式分析 · 米饭云盘</title>
@@ -22,8 +23,8 @@
   <meta name="twitter:title" content="文件存储统计与格式分析 · 米饭云盘">
   <meta name="twitter:description" content="实时了解文件总数、存储空间、格式占比、增长趋势和文件夹文件数量。">
   <meta name="twitter:image" content="__SEO_IMAGE_URL__">
-  <link rel="icon" type="image/png" href="/icon.png">
-  <link rel="stylesheet" href="/tailwind.css">
+  <link rel="icon" type="image/png" href="icon.png">
+  <link rel="stylesheet" href="tailwind.css">
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -245,14 +246,14 @@
   <main class="shell">
     <nav class="topbar" aria-label="页面导航">
       <div class="brand">
-        <img class="brand-icon" src="/icon.png" alt="">
+        <img class="brand-icon" src="icon.png" alt="">
         <div><strong>米饭云盘</strong><br><span>Storage observatory</span></div>
       </div>
       <div class="actions">
         <div class="external-links" aria-label="相关链接">
           <a class="external-link" href="https://kuraa.cc" target="_blank" rel="noopener noreferrer"
             title="访问 kuraa.cc 博客" aria-label="访问 kuraa.cc 博客">
-            <img src="/icon.png" alt="">
+            <img src="icon.png" alt="">
           </a>
           <a class="external-link" href="https://github.com/AndySkaura/mifun-storage" target="_blank"
             rel="noopener noreferrer" title="在 GitHub 上查看项目" aria-label="在 GitHub 上查看项目">
@@ -262,7 +263,7 @@
           </a>
         </div>
         <button class="button" id="theme-button" type="button" aria-label="切换主题">◐ <span>主题</span></button>
-        <a class="button" href="/">← <span>返回文件</span></a>
+        <a class="button" href="./">← <span>返回文件</span></a>
       </div>
     </nav>
 
@@ -318,7 +319,7 @@
     </div>
   </main>
 
-  <script src="/vendor/echarts.min.js"></script>
+  <script src="vendor/echarts.min.js"></script>
   <script>
     const colors = ['#6366f1','#0ea5e9','#22c55e','#f59e0b','#f43f5e','#a855f7','#14b8a6','#94a3b8'];
     const charts = new Map();
@@ -671,7 +672,7 @@
 
     async function requestActivity(limit) {
       const response = await fetch(
-        `/api/statistics/activity?after=${encodeURIComponent(activityCursor)}&limit=${limit}`,
+        `api/statistics/activity?after=${encodeURIComponent(activityCursor)}&limit=${limit}`,
         {
           cache: 'no-store',
           headers: statisticsHeaders()
@@ -712,7 +713,7 @@
 
     async function loadStatistics() {
       try {
-        const response = await fetch('/api/statistics', {
+        const response = await fetch('api/statistics', {
           cache: 'no-store',
           headers: statisticsHeaders()
         });

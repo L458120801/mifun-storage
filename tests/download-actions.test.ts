@@ -5,12 +5,16 @@ import { describe, expect, it, vi } from "vitest";
 const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
 const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].at(-1)![1]!;
 
-function createPage() {
+function createPage(pathname = "/") {
   const link = { href: "", download: "", click: vi.fn(), remove: vi.fn() };
   const htmlPreview = vi.fn();
   const imagePreview = vi.fn();
   const context = createContext({
-    window: { matchMedia: () => ({ matches: false }), addEventListener: vi.fn() },
+    window: {
+      location: { pathname },
+      matchMedia: () => ({ matches: false }),
+      addEventListener: vi.fn(),
+    },
     document: {
       documentElement: { dataset: { theme: "light" } },
       createElement: () => link,
@@ -32,6 +36,22 @@ function createPage() {
   `, context);
   return { context, link, htmlPreview, imagePreview };
 }
+
+describe("页面 API 基础路径", () => {
+  it.each([
+    ["/", ""],
+    ["/index.html", ""],
+    ["/drive/", "/drive"],
+    ["/drive/index.html", "/drive"],
+  ])("从 %s 访问时使用 %s 作为 API 前缀", (pathname, expectedBase) => {
+    const page = createPage(pathname);
+
+    expect(runInContext("BASE_URL", page.context)).toBe(expectedBase);
+    expect(runInContext("API_BASE_URL", page.context)).toBe(
+      `${expectedBase}/api`,
+    );
+  });
+});
 
 describe("预览和下载入口", () => {
   it("双击 HTML 仍打开预览", async () => {

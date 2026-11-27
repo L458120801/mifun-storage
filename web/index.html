@@ -1135,7 +1135,7 @@
 
       <!-- 主题切换与搜索框 -->
       <div id="toolbar-actions" class="flex w-96 items-center justify-end gap-2">
-        <a id="statistics-link" href="/about" title="查看存储统计"
+        <a id="statistics-link" href="./about" title="查看存储统计"
           class="shrink-0 rounded-lg border border-white/10 bg-black/20 px-2.5 py-1 text-xs font-medium text-slate-300 outline-none hover:bg-white/10 hover:text-white focus:border-blue-500/50 focus:ring-1 focus:ring-blue-500/50 transition-all">
           统计
         </a>
@@ -1581,8 +1581,10 @@
   </div>
 
   <script>
-    // 前端 API 服务地址；留空表示使用当前页面所在域名。
-    window.BASE_URL = '';
+    // 前端 API 服务地址根据当前页面路径确定。
+    window.BASE_URL = window.location.pathname
+      .replace(/\/index\.html$/, '')
+      .replace(/\/+$/, '');
     const BASE_URL = String(window.BASE_URL || '').replace(/\/+$/, '');
     const API_BASE_URL = `${BASE_URL}/api`;
     const API_BASE = `${API_BASE_URL}/files`;

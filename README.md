@@ -93,6 +93,10 @@ Canonical、Open Graph、`robots.txt` 和 `sitemap.xml` 绝对地址。
 将 `ABOUT_ENABLED=false` 可同时关闭统计页面、统计 API，并隐藏首页的
 统计入口；默认值为 `true`。
 
+设置 `WEB_BASE_PATH=/drive` 后，页面地址为
+`http://localhost:3000/drive/`，页面、API 和健康检查仅在此前缀下开放；
+根路径和未配置的路径返回 404。留空时应用继续使用根路径。
+
 生产环境：
 
 ```bash
@@ -395,6 +399,8 @@ DELETE /api/storage-locations/:id
 `storageLocationId` 指定存储位置。未传时兼容使用默认 `mifun-storage`。
 
 ## API
+
+配置了 `WEB_BASE_PATH` 时，以下 API 和健康检查地址都需要在路径前加上该子路径。
 
 所有 ID 和文件大小均以 JSON 字符串返回，避免 JavaScript 对 MySQL
 `BIGINT` 产生精度损失。
