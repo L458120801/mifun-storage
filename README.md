@@ -126,6 +126,7 @@ l458120801/mifun-storage:latest
 mkdir mifun-storage
 cd mifun-storage
 mkdir -p data cache
+chown -R 1000:1000 data cache
 curl -O https://raw.githubusercontent.com/L458120801/mifun-storage/main/docker-compose.yml
 curl -o .env https://raw.githubusercontent.com/L458120801/mifun-storage/main/.env.example
 ```
