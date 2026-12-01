@@ -11,7 +11,7 @@ import sharp from "sharp";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { AppError } from "../../utils/app-error.js";
-import { FileCache } from "./file-cache.js";
+import { FileCache, type CachePathLease } from "./file-cache.js";
 import type {
   FileDto,
   FilePage,
@@ -591,7 +591,7 @@ export class FileService {
 
   private async getCachedOriginalPath(
     file: StoredFileRecord,
-  ): Promise<string | null> {
+  ): Promise<CachePathLease | null> {
     if (file.type !== "file" || !file.telegram) {
       throw new AppError(400, "NOT_A_FILE", "指定资源不是文件");
     }
@@ -621,35 +621,44 @@ export class FileService {
     if (!this.fileCache) throw new Error("文件缓存未初始化");
     const originalPath = await this.getCachedOriginalPath(file);
     if (!originalPath) throw new Error("文件缓存未初始化");
-    const cacheKey = getTelegramCacheKey(file);
-    const metadata = await sharp(originalPath).metadata();
-    if (!metadata.width || !metadata.height) {
-      throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+    try {
+      const cacheKey = getTelegramCacheKey(file);
+      const metadata = await sharp(originalPath.path).metadata();
+      if (!metadata.width || !metadata.height) {
+        throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+      }
+      const swapDimensions = metadata.orientation !== undefined &&
+        metadata.orientation >= 5 && metadata.orientation <= 8;
+      const originalWidth = swapDimensions ? metadata.height : metadata.width;
+      const originalHeight = swapDimensions ? metadata.width : metadata.height;
+      const previewPath = await this.fileCache.getDerivedPath(
+        cacheKey,
+        "screen-preview-v1.webp",
+        async destination => {
+          await sharp(originalPath.path)
+            .rotate()
+            .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
+            .webp({ quality: 82 })
+            .toFile(destination);
+        },
+      );
+      try {
+        const previewStat = await stat(previewPath.path);
+        return {
+          stream: this.createCachedReadStream(previewPath),
+          filename: `${file.name}.webp`,
+          mimeType: "image/webp",
+          size: BigInt(previewStat.size),
+          originalWidth,
+          originalHeight,
+        };
+      } catch (error) {
+        previewPath.release();
+        throw error;
+      }
+    } finally {
+      originalPath.release();
     }
-    const swapDimensions = metadata.orientation !== undefined &&
-      metadata.orientation >= 5 && metadata.orientation <= 8;
-    const originalWidth = swapDimensions ? metadata.height : metadata.width;
-    const originalHeight = swapDimensions ? metadata.width : metadata.height;
-    const previewPath = await this.fileCache.getDerivedPath(
-      cacheKey,
-      "screen-preview-v1.webp",
-      async destination => {
-        await sharp(originalPath)
-          .rotate()
-          .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
-          .webp({ quality: 82 })
-          .toFile(destination);
-      },
-    );
-    const previewStat = await stat(previewPath);
-    return {
-      stream: createReadStream(previewPath),
-      filename: `${file.name}.webp`,
-      mimeType: "image/webp",
-      size: BigInt(previewStat.size),
-      originalWidth,
-      originalHeight,
-    };
   }
 
   private async createImageTileResult(
@@ -661,42 +670,46 @@ export class FileService {
     }
     const originalPath = await this.getCachedOriginalPath(file);
     if (!originalPath) throw new Error("文件缓存未初始化");
-    const metadata = await sharp(originalPath).metadata();
-    if (!metadata.width || !metadata.height) {
-      throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+    try {
+      const metadata = await sharp(originalPath.path).metadata();
+      if (!metadata.width || !metadata.height) {
+        throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+      }
+      const swapDimensions = metadata.orientation !== undefined &&
+        metadata.orientation >= 5 && metadata.orientation <= 8;
+      const imageWidth = swapDimensions ? metadata.height : metadata.width;
+      const imageHeight = swapDimensions ? metadata.width : metadata.height;
+      if (
+        region.left + region.width > imageWidth ||
+        region.top + region.height > imageHeight
+      ) {
+        throw new AppError(400, "INVALID_IMAGE_REGION", "图块区域超出图片范围");
+      }
+      const tile = await sharp(originalPath.path)
+        .rotate()
+        .extract({
+          left: region.left,
+          top: region.top,
+          width: region.width,
+          height: region.height,
+        })
+        .resize({
+          width: region.size,
+          height: region.size,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp({ quality: 90 })
+        .toBuffer();
+      return {
+        stream: Readable.from([tile]),
+        filename: `${file.name}.tile.webp`,
+        mimeType: "image/webp",
+        size: BigInt(tile.byteLength),
+      };
+    } finally {
+      originalPath.release();
     }
-    const swapDimensions = metadata.orientation !== undefined &&
-      metadata.orientation >= 5 && metadata.orientation <= 8;
-    const imageWidth = swapDimensions ? metadata.height : metadata.width;
-    const imageHeight = swapDimensions ? metadata.width : metadata.height;
-    if (
-      region.left + region.width > imageWidth ||
-      region.top + region.height > imageHeight
-    ) {
-      throw new AppError(400, "INVALID_IMAGE_REGION", "图块区域超出图片范围");
-    }
-    const tile = await sharp(originalPath)
-      .rotate()
-      .extract({
-        left: region.left,
-        top: region.top,
-        width: region.width,
-        height: region.height,
-      })
-      .resize({
-        width: region.size,
-        height: region.size,
-        fit: "inside",
-        withoutEnlargement: true,
-      })
-      .webp({ quality: 90 })
-      .toBuffer();
-    return {
-      stream: Readable.from([tile]),
-      filename: `${file.name}.tile.webp`,
-      mimeType: "image/webp",
-      size: BigInt(tile.byteLength),
-    };
   }
 
   private async createFileDownloadResult(
@@ -708,7 +721,7 @@ export class FileService {
     const originalPath = await this.getCachedOriginalPath(file);
     return {
       stream: originalPath
-        ? createReadStream(originalPath)
+        ? this.createCachedReadStream(originalPath)
         : await this.telegram.downloadFile(file.telegram.telegramFileId),
       filename: file.name,
       mimeType: file.mimeType ?? "application/octet-stream",
@@ -749,13 +762,18 @@ export class FileService {
       },
       { permanent: true },
     );
-    const thumbnailStat = await stat(thumbnailPath);
-    return {
-      stream: createReadStream(thumbnailPath),
-      filename: `${file.name}.thumbnail.jpg`,
-      mimeType: "image/jpeg",
-      size: BigInt(thumbnailStat.size),
-    };
+    try {
+      const thumbnailStat = await stat(thumbnailPath.path);
+      return {
+        stream: this.createCachedReadStream(thumbnailPath),
+        filename: `${file.name}.thumbnail.jpg`,
+        mimeType: "image/jpeg",
+        size: BigInt(thumbnailStat.size),
+      };
+    } catch (error) {
+      thumbnailPath.release();
+      throw error;
+    }
   }
 
   private async requireStorageLocation(id: bigint) {
@@ -768,6 +786,13 @@ export class FileService {
       );
     }
     return location;
+  }
+
+  private createCachedReadStream(lease: CachePathLease): Readable {
+    const stream = createReadStream(lease.path);
+    stream.once("close", lease.release);
+    stream.once("error", lease.release);
+    return stream;
   }
 
   private async requireTagSlugs(slugs: string[]): Promise<void> {

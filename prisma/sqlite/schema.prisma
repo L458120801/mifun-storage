@@ -114,3 +114,28 @@ model StatisticsCache {
   @@index([expiresAt], map: "idx_statistics_cache_expires_at")
   @@map("statistics_cache")
 }
+
+model CacheEntry {
+  key         String    @id
+  relativePath String   @map("relative_path")
+  sizeBytes   BigInt    @default(0) @map("size_bytes")
+  lastUsedAt  DateTime  @map("last_used_at")
+  expiresAt   DateTime? @map("expires_at")
+  permanent   Boolean   @default(false)
+  revision    Int       @default(0)
+
+  @@index([expiresAt], map: "idx_cache_entries_expires_at")
+  @@index([lastUsedAt], map: "idx_cache_entries_last_used_at")
+  @@map("cache_entries")
+}
+
+model CacheWrite {
+  id              String @id
+  entryKey        String @map("entry_key")
+  relativePath    String @map("relative_path")
+  temporaryPath   String @map("temporary_path")
+  destinationPath String @map("destination_path")
+
+  @@index([entryKey], map: "idx_cache_writes_entry_key")
+  @@map("cache_writes")
+}

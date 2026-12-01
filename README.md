@@ -9,7 +9,7 @@
 ![米饭云盘界面预览](https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/assets/a6df08d1-83e9-4010-a5a6-4005c52e0a57.png)
 
 - SQLite 或 MySQL 仅保存目录、文件元数据和 Telegram 映射；
-- Telegram Channel 保存原始文件；使用 Compose 部署时，服务器会在 Compose 文件旁的 `cache/` 目录缓存原文件和压缩预览，并在 `cache/thumbnails/` 永久缓存缩略图；
+- Telegram Channel 保存原始文件；使用 Compose 部署时，服务器会在 Compose 文件旁的 `cache/` 目录分桶缓存原文件、压缩预览和永久缩略图，并用 `cache/index.sqlite` 记录缓存索引；
 - 上传通过 Node.js Stream 传输；首次读取文件时写入缓存，后续预览和下载复用缓存；
 - 不包含用户、权限、分享、去重系统。
 
@@ -252,8 +252,8 @@ FILE_CACHE_TTL_HOURS=24
 FILE_CACHE_MAX_SIZE_MIB=1024
 ```
 
-原文件和压缩预览默认缓存 1 天，每次命中后续期。缩略图保存在 `cache/thumbnails/`，不按时间过期，命中时也不更新时间；所有缓存共享默认 1 GiB 的容量上限。
-容量超限时按缓存目录时间从旧到新淘汰；原文件和压缩预览命中会续期，缩略图命中不会更新淘汰顺序。将 `FILE_CACHE_TTL_HOURS` 设为 `0` 可关闭原文件和压缩预览的按时间过期。
+原文件和压缩预览默认缓存 1 天，每次命中后续期。缩略图不按时间过期，命中时也不更新时间；所有缓存共享默认 1 GiB 的容量上限。缓存文件按哈希前缀分桶，例如 `cache/objects/ab/<哈希>/` 和 `cache/thumbnails/cd/<哈希>/`，避免单个目录堆积大量缓存项。
+容量超限时根据 `cache/index.sqlite` 中记录的最近使用时间按 LRU 淘汰；原文件和压缩预览命中会续期，缩略图命中不会更新淘汰顺序。缓存命中时间先在内存累计，每 2 分钟批量写入索引；清理每 5 分钟运行一次，超出容量时也会触发。将 `FILE_CACHE_TTL_HOURS` 设为 `0` 可关闭原文件和压缩预览的按时间过期。
 使用 Compose 部署时缓存数据保存在 Compose 文件同目录的 `cache/`；上面的直接 Docker 运行示例使用 `mifun_storage_cache` 命名卷。`FILE_CACHE_TTL_HOURS` 和
 `FILE_CACHE_MAX_SIZE_MIB` 可在 `.env` 中调整；缓存容量换算为字节后必须不小于 `MAX_DOWNLOAD_SIZE`。
 
@@ -508,7 +508,7 @@ curl -OJ http://localhost:3000/api/files/content/<contentToken>/download
 ```
 
 首次读取时服务将 Telegram 文件写入缓存目录，再从缓存流式响应；后续预览和下载会复用同一份缓存。
-原文件和压缩预览缓存按 `.env` 配置的时长续期；永久缩略图位于 `cache/thumbnails/`，命中不更新时间。所有缓存共享容量上限，满额时按目录时间从旧到新淘汰；因此缩略图命中不会提高其淘汰优先级。
+原文件和压缩预览缓存按 `.env` 配置的时长续期；永久缩略图位于 `cache/thumbnails/`，命中不更新时间。缓存项按哈希前缀分桶，`cache/index.sqlite` 记录最近使用时间和容量信息；所有缓存共享容量上限，满额时按索引中的 LRU 顺序淘汰，因此缩略图命中不会提高其淘汰优先级。
 使用 Telegram 官方 Bot API 时，下载文件上限为 **20 MiB**。应用默认通过
 `MAX_DOWNLOAD_SIZE=20971520` 在请求 Telegram 前拒绝超限文件，并返回
 `DOWNLOAD_FILE_TOO_LARGE`，避免上游错误表现为 HTTP 500。调大

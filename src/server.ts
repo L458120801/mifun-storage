@@ -50,7 +50,7 @@ const app = await buildApp({
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "正在关闭服务");
   await app.close();
-  fileCache.close();
+  await fileCache.close();
   await prisma.$disconnect();
   process.exit(0);
 };
@@ -63,7 +63,7 @@ try {
   await app.listen({ host: config.HOST, port: config.PORT });
 } catch (error) {
   app.log.error(error);
-  fileCache.close();
+  await fileCache.close();
   await prisma.$disconnect();
   process.exit(1);
 }
