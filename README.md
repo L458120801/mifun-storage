@@ -6,7 +6,7 @@
 - 在线 Demo：[https://p.kuraa.cc](https://p.kuraa.cc)  （仅提供测试预览，该 Demo 已转移到备用服务器，不为联通质量负责。）
 - Docker 镜像：[l458120801/mifun-storage](https://hub.docker.com/r/l458120801/mifun-storage)
 
-![米饭云盘界面预览](https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/assets/a6df08d1-83e9-4010-a5a6-4005c52e0a57.png)
+![米饭云盘界面预览](https://raw.githubusercontent.com/L458120801/mifun-storage/main/assets/a6df08d1-83e9-4010-a5a6-4005c52e0a57.png)
 
 - SQLite 或 MySQL 仅保存目录、文件元数据和 Telegram 映射；
 - Telegram Channel 保存原始文件；使用 Compose 部署时，服务器会在 Compose 文件旁的 `cache/` 目录分桶缓存原文件、压缩预览和永久缩略图，并用 `cache/index.sqlite` 记录缓存索引；
@@ -91,11 +91,11 @@ npm run dev
 生产环境可选填 `SITE_URL=https://你的域名`，用于生成 `/about` 页面的
 Canonical、Open Graph、`robots.txt` 和 `sitemap.xml` 绝对地址。
 将 `ABOUT_ENABLED=false` 可同时关闭统计页面、统计 API，并隐藏首页的
-统计入口；默认值为 `true`。
+统计入口；关闭后，统计页面和统计 API 返回 `444` 空响应；默认值为 `true`。
 
 设置 `WEB_BASE_PATH=/drive` 后，页面地址为
 `http://localhost:3000/drive/`，页面、API 和健康检查仅在此前缀下开放；
-根路径和未配置的路径返回 404。留空时应用继续使用根路径。
+根路径、前缀外路径和未匹配的路径返回 `444` 空响应。留空时应用继续使用根路径。
 
 生产环境：
 
@@ -125,13 +125,23 @@ l458120801/mifun-storage:latest
 ```bash
 mkdir mifun-storage
 cd mifun-storage
-curl -O https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/docker-compose.yml
-curl -o .env https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/.env.example
+mkdir -p data cache
+curl -O https://raw.githubusercontent.com/L458120801/mifun-storage/main/docker-compose.yml
+curl -o .env https://raw.githubusercontent.com/L458120801/mifun-storage/main/.env.example
 ```
 
 编辑 `.env`，至少填写真实的 `TELEGRAM_BOT_TOKEN` 和
 `TELEGRAM_STORAGE_CHAT_ID`。不使用外部 MySQL 时，保持
 `DATABASE_URL` 未配置。
+
+Compose 使用宿主机上的 `data/` 和 `cache/` 目录。应用容器以 `node` 用户
+（UID 1000）运行；Linux 主机上首次启动前先创建目录，并确保容器用户可写：
+
+```bash
+sudo chown 1000:1000 data cache
+```
+
+Docker Desktop 通常不需要调整宿主机目录所有权。
 
 启动服务：
 
@@ -147,11 +157,18 @@ Compose 会自动拉取 `l458120801/mifun-storage:latest`，通过 `.env` 注入
 
 ```bash
 docker compose ps
-docker compose logs --tail=100 mifun-storage
-docker compose logs -f mifun-storage
+docker compose logs --tail=100 tgfs
+docker compose logs -f tgfs
 ```
 
-默认访问地址为 `http://localhost:3000`。停止或重新启动服务：
+默认访问地址为 `http://localhost:3000`。可用健康检查确认服务已启动：
+
+```bash
+curl -fsS http://localhost:3000/health
+```
+
+如果调整了 `PORT` 或设置了 `WEB_BASE_PATH`，请相应调整访问地址和健康检查路径。
+停止或重新启动服务：
 
 ```bash
 docker compose stop
@@ -195,7 +212,7 @@ Compose 部署使用宿主机目录挂载，运行 `docker compose down -v` 不�
 不使用 Compose 时，先准备 `.env`：
 
 ```bash
-curl -o .env https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/.env.example
+curl -o .env https://raw.githubusercontent.com/L458120801/mifun-storage/main/.env.example
 ```
 
 填写 Telegram 配置后，直接拉取并运行 Docker Hub 镜像：
