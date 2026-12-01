@@ -103,6 +103,37 @@ function createPreviewContext(cachedResponse: object, networkResponse: object, m
   };
 }
 
+function prepareMobileSwipe(
+  preview: ReturnType<typeof createPreviewContext>,
+  hasNeighbor = true,
+) {
+  runInContext("document.getElementById('image-preview-track')", preview.context);
+  const track = preview.elements.get("image-preview-track") as {
+    children: Array<{ dataset: { direction: string; fileId: string } }>;
+  };
+  const pages = ["previous", "current", "next"].map(direction => ({
+    dataset: { direction, fileId: direction === "next" && hasNeighbor ? "image-2" : "" },
+  }));
+  track.children = pages;
+  const neighbor = { id: "image-2", hasThumbnail: false };
+  const findAdjacent = vi.fn(async () => null);
+  const settle = vi.fn(async () => {});
+  const startNeighborLoad = vi.fn();
+  Object.assign(preview.context, {
+    mockSwipeNeighbor: neighbor,
+    mockFindAdjacentPreviewImage: findAdjacent,
+    mockSettleMobilePreviewTrack: settle,
+    mockStartMobilePreviewNeighborLoad: startNeighborLoad,
+  });
+  runInContext(`
+    files = ${hasNeighbor ? "[mockSwipeNeighbor]" : "[]"};
+    findAdjacentPreviewImage = mockFindAdjacentPreviewImage;
+    settleMobilePreviewTrack = mockSettleMobilePreviewTrack;
+    startMobilePreviewNeighborLoad = mockStartMobilePreviewNeighborLoad;
+  `, preview.context);
+  return { neighbor, findAdjacent, settle, startNeighborLoad };
+}
+
 describe("压缩预览进度", () => {
   it("移动端横向拖动按手指位移移动轨道，并给空边界加阻尼", () => {
     const preview = createPreviewContext({ ok: false }, {}, true);
@@ -132,6 +163,78 @@ describe("压缩预览进度", () => {
 
     expect((track.style as Record<string, string>).transform)
       .toBe("translate3d(-306px, 0, 0)");
+  });
+
+  it("横向拖动达到屏宽 20% 时翻页，低于阈值时回弹", async () => {
+    const belowThreshold = createPreviewContext({ ok: false }, {}, true);
+    const below = prepareMobileSwipe(belowThreshold);
+    await runInContext("finishMobilePreviewSwipe(-71, 0)", belowThreshold.context);
+    expect(below.settle).toHaveBeenCalledWith(0, null, expect.any(Number), "image-1");
+    expect(below.startNeighborLoad).not.toHaveBeenCalled();
+
+    const atThreshold = createPreviewContext({ ok: false }, {}, true);
+    const at = prepareMobileSwipe(atThreshold);
+    await runInContext("finishMobilePreviewSwipe(-72, 0)", atThreshold.context);
+    expect(at.settle).toHaveBeenCalledWith(1, at.neighbor, expect.any(Number), "image-1");
+    expect(at.startNeighborLoad).toHaveBeenCalledWith("next", at.neighbor);
+  });
+
+  it("滑动速度严格超过 400px/s 时触发对应方向翻页", async () => {
+    const fastSwipe = createPreviewContext({ ok: false }, {}, true);
+    const fast = prepareMobileSwipe(fastSwipe);
+    await runInContext("finishMobilePreviewSwipe(-20, -401)", fastSwipe.context);
+    expect(fast.settle).toHaveBeenCalledWith(1, fast.neighbor, expect.any(Number), "image-1");
+
+    const atVelocityThreshold = createPreviewContext({ ok: false }, {}, true);
+    const threshold = prepareMobileSwipe(atVelocityThreshold);
+    await runInContext("finishMobilePreviewSwipe(-20, -400)", atVelocityThreshold.context);
+    expect(threshold.settle).toHaveBeenCalledWith(0, null, expect.any(Number), "image-1");
+  });
+
+  it("达到翻页阈值但边缘没有邻图时回弹当前页", async () => {
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    const swipe = prepareMobileSwipe(preview, false);
+
+    await runInContext("finishMobilePreviewSwipe(-72, 0)", preview.context);
+
+    expect(swipe.findAdjacent).toHaveBeenCalledWith(1, expect.any(Number));
+    expect(swipe.settle).toHaveBeenCalledWith(0, null, expect.any(Number), "image-1");
+    expect(swipe.startNeighborLoad).not.toHaveBeenCalled();
+  });
+
+  it("移动端捏合和双击的缩放上限为 5×", () => {
+    const pinch = createPreviewContext({ ok: false }, {}, true);
+    runInContext("document.getElementById('image-preview-track')", pinch.context);
+    const track = pinch.elements.get("image-preview-track") as { children: object[] };
+    track.children = [
+      { dataset: { direction: "previous", fileId: "" } },
+      { dataset: { direction: "current", fileId: "image-1" } },
+      { dataset: { direction: "next", fileId: "" } },
+    ];
+    runInContext(`
+      previewImageBaseRect = { left: 0, top: 0, width: 100, height: 100 };
+      mobilePreviewGesture = {
+        state: 'pinch', startScale: 1, startDistance: 10, anchor: { x: 0, y: 0 }
+      };
+      mobilePreviewPointers.set(1, { x: 0, y: 0 });
+      mobilePreviewPointers.set(2, { x: 100, y: 0 });
+      startMobilePreviewPinchMove();
+    `, pinch.context);
+    expect(runInContext("previewZoomScale", pinch.context)).toBe(5);
+
+    const doubleTap = createPreviewContext({ ok: false }, {}, true);
+    const animateTo = vi.fn();
+    Object.assign(doubleTap.context, { mockAnimateMobilePreviewTo: animateTo });
+    runInContext(`
+      previewImageBaseRect = { left: 0, top: 0, width: 50, height: 50 };
+      mobilePreviewGesture = { state: 'double-tap' };
+      mobilePreviewPointers.set(1, { x: 20, y: 20 });
+      animateMobilePreviewTo = mockAnimateMobilePreviewTo;
+      handleMobileImagePreviewPointerEnd({
+        pointerId: 1, clientX: 20, clientY: 20, type: 'pointerup'
+      });
+    `, doubleTap.context);
+    expect(animateTo).toHaveBeenCalledWith(5, expect.any(Number), expect.any(Number));
   });
 
   it("跨目录找到的相邻图片会在翻页吸附前开始预加载", async () => {

@@ -51,6 +51,7 @@ function createPage(api = vi.fn()) {
   runInContext(`
     currentStorageLocationId = '1';
     currentView = 'grid';
+    gridPreviewScale = 1;
     activeTag = null;
     searchQuery = '';
     navigationHistory = [{ id: null, name: 'root' }];

@@ -1648,7 +1648,7 @@
     </div>
 
     <div id="preview-scale-panel" hidden>
-      <input id="preview-scale-input" type="range" min="1" max="5" step="0.2" value="1"
+      <input id="preview-scale-input" type="range" min="1" max="5" step="0.2" value="2"
         aria-label="网格预览图标大小" />
     </div>
 
@@ -2162,7 +2162,7 @@
     const GRID_GAP = 12;
     const IMAGE_PREVIEW_ZOOM_MIN = 1;
     const IMAGE_PREVIEW_ZOOM_MAX = 5;
-    const MOBILE_IMAGE_PREVIEW_ZOOM_MAX = 3; // 移动端捏合和双击的最大倍率。
+    const MOBILE_IMAGE_PREVIEW_ZOOM_MAX = 5; // 移动端捏合和双击的最大倍率。
     const MOBILE_IMAGE_PREVIEW_ZOOM_MIN = 0.8; // 捏合时允许短暂缩到 0.8 倍，松手回弹到 1 倍。
     const IMAGE_PREVIEW_TAP_DELAY_MS = 225;
     const IMAGE_PREVIEW_LONG_PRESS_MS = 500;
@@ -2170,8 +2170,8 @@
     const IMAGE_PREVIEW_DISMISS_DISTANCE = 0.15; // 下拉超过屏幕高度的 15% 即关闭。
     const IMAGE_PREVIEW_DISMISS_VELOCITY = 1200; // 下拉速度阈值，单位为 CSS 像素/秒。
     const MOBILE_PREVIEW_GESTURE_SLOP = 8;
-    const MOBILE_PREVIEW_SWIPE_DISTANCE_RATIO = 0.3;
-    const MOBILE_PREVIEW_SWIPE_VELOCITY = 500;
+    const MOBILE_PREVIEW_SWIPE_DISTANCE_RATIO = 0.2;
+    const MOBILE_PREVIEW_SWIPE_VELOCITY = 400;
     const MOBILE_PREVIEW_PAGE_GAP = 16;
     const MOBILE_PREVIEW_FLING_DAMPING = 5.5; // 惯性指数阻尼，数值越大停止越快。
     const MOBILE_PREVIEW_VELOCITY_DECAY_MS = 120;
@@ -2179,6 +2179,8 @@
     const GRID_PREVIEW_SCALE_KEY = 'tgfs-grid-preview-scale';
     const CURRENT_VIEW_KEY = 'tgfs-current-view';
     const CURRENT_DIRECTORY_KEY = 'tgfs-current-directory';
+    const GRID_PREVIEW_SCALE_DEFAULT = 2;
+    const MOBILE_BACK_GUARD_STATE_KEY = '__mifunMobileBackGuard';
     const GRID_PREVIEW_SCALE_MIN = 1;
     const GRID_PREVIEW_SCALE_MAX = 5;
     const GRID_PREVIEW_SCALE_STEP = 0.2;
@@ -2213,8 +2215,10 @@
 
     function readGridPreviewScale() {
       try {
-        const savedScale = Number(localStorage.getItem(GRID_PREVIEW_SCALE_KEY));
-        if (!Number.isFinite(savedScale)) return GRID_PREVIEW_SCALE_MIN;
+        const storedScale = localStorage.getItem(GRID_PREVIEW_SCALE_KEY);
+        if (storedScale === null) return GRID_PREVIEW_SCALE_DEFAULT;
+        const savedScale = Number(storedScale);
+        if (!Number.isFinite(savedScale)) return GRID_PREVIEW_SCALE_DEFAULT;
         const clampedScale = Math.min(
           GRID_PREVIEW_SCALE_MAX,
           Math.max(GRID_PREVIEW_SCALE_MIN, savedScale)
@@ -2225,7 +2229,7 @@
             GRID_PREVIEW_SCALE_STEP
         ).toFixed(1));
       } catch {
-        return GRID_PREVIEW_SCALE_MIN;
+        return GRID_PREVIEW_SCALE_DEFAULT;
       }
     }
 
@@ -2297,7 +2301,8 @@
     let previewSourceFileId = null;
     let previewHeroPending = false;
     let previewClosing = false;
-    let previewHistoryActive = false;
+    let mobileBackLayers = [];
+    let mobileBackGuardActive = false;
     let previewPullBackgroundAlpha = 1;
     let pendingPublicLinkFile = null;
     let privateContentLinks = new Map();
@@ -2423,6 +2428,52 @@
         renderContent();
         setStatus('存储位置尚未解锁');
       }
+    }
+
+    function openMobileBackLayer(type, close, isOpen) {
+      if (mobileBackLayers.some(layer => layer.type === type)) return;
+      mobileBackLayers.push({ type, close, isOpen });
+      ensureMobileBackGuard();
+    }
+
+    function ensureMobileBackGuard() {
+      if (!mobileViewQuery.matches || mobileBackGuardActive) return;
+      const state = history.state && typeof history.state === 'object'
+        ? history.state
+        : {};
+      history.pushState({ ...state, [MOBILE_BACK_GUARD_STATE_KEY]: true }, '');
+      mobileBackGuardActive = true;
+    }
+
+    function dismissMobileBackLayer(type, close) {
+      const index = mobileBackLayers.findIndex(layer => layer.type === type);
+      if (index === -1) {
+        close();
+        return;
+      }
+      const layer = mobileBackLayers[index];
+      close();
+      if (layer.isOpen()) return;
+      forgetMobileBackLayer(type);
+    }
+
+    function forgetMobileBackLayer(type) {
+      const index = mobileBackLayers.findIndex(layer => layer.type === type);
+      if (index === -1) return;
+      mobileBackLayers.splice(index, 1);
+    }
+
+    function handleMobileBackLayerPopstate(event) {
+      if (!mobileBackGuardActive) {
+        if (event.state?.[MOBILE_BACK_GUARD_STATE_KEY]) mobileBackGuardActive = true;
+        return;
+      }
+      mobileBackGuardActive = false;
+      const layer = mobileBackLayers.pop();
+      if (!layer) return;
+      layer.close();
+      if (layer.isOpen()) mobileBackLayers.push(layer);
+      if (mobileBackLayers.length) ensureMobileBackGuard();
     }
 
     function bindActions() {
@@ -2645,7 +2696,7 @@
       document.getElementById('image-preview-dialog').addEventListener('click', event => {
         if (event.target === event.currentTarget) closeImagePreview();
       });
-      window.addEventListener('popstate', handleImagePreviewPopstate);
+      window.addEventListener('popstate', handleMobileBackLayerPopstate);
       document.getElementById('btn-folder-cancel').addEventListener('click', closeFolderDialog);
       document.getElementById('btn-folder-confirm').addEventListener('click', submitFolderDialog);
       document.getElementById('btn-delete-cancel').addEventListener('click', closeDeleteDialog);
@@ -2746,12 +2797,25 @@
     }
 
     function setPreviewScalePanelOpen(open) {
-      document.getElementById('preview-scale-toggle').setAttribute('aria-expanded', String(open));
-      document.getElementById('preview-scale-panel').hidden = !open;
-      if (open) {
-        positionPreviewScalePanel();
-        document.getElementById('preview-scale-input').focus();
+      if (!open) {
+        dismissMobileBackLayer('preview-scale-panel', closePreviewScalePanelNow);
+        return;
       }
+      document.getElementById('preview-scale-toggle').setAttribute('aria-expanded', String(open));
+      const panel = document.getElementById('preview-scale-panel');
+      panel.hidden = false;
+      positionPreviewScalePanel();
+      document.getElementById('preview-scale-input').focus();
+      openMobileBackLayer(
+        'preview-scale-panel',
+        closePreviewScalePanelNow,
+        () => !panel.hidden,
+      );
+    }
+
+    function closePreviewScalePanelNow() {
+      document.getElementById('preview-scale-toggle').setAttribute('aria-expanded', 'false');
+      document.getElementById('preview-scale-panel').hidden = true;
     }
 
     function positionPreviewScalePanel() {
@@ -2972,10 +3036,20 @@
       error.classList.add('hidden');
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
+      openMobileBackLayer(
+        'admin-dialog',
+        closeAdminDialogNow,
+        () => !dialog.classList.contains('hidden'),
+      );
       requestAnimationFrame(() => input.focus());
     }
 
     function closeAdminDialog() {
+      if (adminAuthenticating) return;
+      dismissMobileBackLayer('admin-dialog', closeAdminDialogNow);
+    }
+
+    function closeAdminDialogNow() {
       if (adminAuthenticating) return;
       const dialog = document.getElementById('admin-dialog');
       dialog.classList.add('hidden');
@@ -3231,6 +3305,11 @@
       error.classList.add('hidden');
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
+      openMobileBackLayer(
+        'storage-unlock-dialog',
+        () => closeStorageUnlockDialogNow(false),
+        () => !dialog.classList.contains('hidden'),
+      );
       requestAnimationFrame(() => input.focus());
       return new Promise(resolve => {
         storageUnlockResolver = resolve;
@@ -3238,6 +3317,14 @@
     }
 
     function closeStorageUnlockDialog(unlocked) {
+      if (storageUnlocking) return;
+      dismissMobileBackLayer(
+        'storage-unlock-dialog',
+        () => closeStorageUnlockDialogNow(unlocked),
+      );
+    }
+
+    function closeStorageUnlockDialogNow(unlocked) {
       if (storageUnlocking) return;
       const dialog = document.getElementById('storage-unlock-dialog');
       dialog.classList.add('hidden');
@@ -4175,6 +4262,10 @@
     }
 
     function closeBreadcrumbMenu() {
+      dismissMobileBackLayer('breadcrumb-menu', closeBreadcrumbMenuNow);
+    }
+
+    function closeBreadcrumbMenuNow() {
       breadcrumbMenuState = null;
       document.getElementById('breadcrumb-menu').classList.add('hidden');
     }
@@ -4262,6 +4353,11 @@
         folders: []
       };
       menu.classList.remove('hidden');
+      openMobileBackLayer(
+        'breadcrumb-menu',
+        closeBreadcrumbMenuNow,
+        () => !menu.classList.contains('hidden'),
+      );
       renderBreadcrumbMenu();
       loadNextBreadcrumbFolders();
     }
@@ -4768,6 +4864,12 @@
         setMobilePreviewBackdrop(1);
         setMobilePreviewToolbarVisible(true);
       }
+      if (event.matches) {
+        for (const layer of [...mobileBackLayers]) {
+          if (!layer.isOpen()) forgetMobileBackLayer(layer.type);
+        }
+        if (mobileBackLayers.length) ensureMobileBackGuard();
+      }
       if (event.matches && !hasViewPreference) switchView('list');
     }
 
@@ -5068,6 +5170,11 @@
       menu.querySelector('[data-menu-action="delete"]').disabled =
         adminRequired && !adminToken;
       menu.classList.remove('hidden');
+      openMobileBackLayer(
+        'context-menu',
+        closeContextMenuNow,
+        () => !menu.classList.contains('hidden'),
+      );
 
       const bounds = menu.getBoundingClientRect();
       if (mobileViewQuery.matches) {
@@ -5084,6 +5191,10 @@
     }
 
     function hideContextMenu() {
+      dismissMobileBackLayer('context-menu', closeContextMenuNow);
+    }
+
+    function closeContextMenuNow() {
       document.getElementById('context-menu').classList.add('hidden');
     }
 
@@ -5194,6 +5305,11 @@
       const sheet = document.getElementById('image-preview-action-sheet');
       backdrop.classList.remove('hidden');
       sheet.classList.remove('hidden');
+      openMobileBackLayer(
+        'image-preview-action-sheet',
+        () => closeImagePreviewActionSheetNow(false),
+        () => sheet.classList.contains('is-visible'),
+      );
       requestAnimationFrame(() => {
         backdrop.classList.add('is-visible');
         sheet.classList.add('is-visible');
@@ -5201,6 +5317,13 @@
     }
 
     function closeImagePreviewActionSheet(immediate = false) {
+      dismissMobileBackLayer(
+        'image-preview-action-sheet',
+        () => closeImagePreviewActionSheetNow(immediate),
+      );
+    }
+
+    function closeImagePreviewActionSheetNow(immediate = false) {
       const backdrop = document.getElementById('image-preview-action-backdrop');
       const sheet = document.getElementById('image-preview-action-sheet');
       backdrop.classList.remove('is-visible');
@@ -5279,12 +5402,21 @@
       document.getElementById('public-link-dialog-skip').checked = false;
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
+      openMobileBackLayer(
+        'public-link-dialog',
+        closePublicLinkDialogNow,
+        () => !dialog.classList.contains('hidden'),
+      );
       requestAnimationFrame(() =>
         document.getElementById('btn-public-link-cancel').focus()
       );
     }
 
     function closePublicLinkDialog() {
+      dismissMobileBackLayer('public-link-dialog', closePublicLinkDialogNow);
+    }
+
+    function closePublicLinkDialogNow() {
       pendingPublicLinkFile = null;
       const dialog = document.getElementById('public-link-dialog');
       dialog.classList.add('hidden');
@@ -5851,12 +5983,15 @@
         backdrop.classList.remove('hidden');
         backdrop.style.opacity = '0';
         requestAnimationFrame(() => { backdrop.style.opacity = '1'; });
-        if (focusCloseButton) {
-          history.pushState({ imagePreview: file.id }, '');
-          previewHistoryActive = true;
-        }
       } else {
         backdrop.classList.add('hidden');
+      }
+      if (focusCloseButton) {
+        openMobileBackLayer(
+          'image-preview',
+          closeImagePreviewNow,
+          () => !dialog.classList.contains('hidden'),
+        );
       }
       if (mobileViewQuery.matches && !preservePage) setMobilePreviewTrackPages(file);
       if (mobileViewQuery.matches) setMobilePreviewTrackPosition();
@@ -5869,15 +6004,15 @@
       }
     }
 
-    function closeImagePreview(fromHistory = false) {
+    function closeImagePreview() {
+      if (!previewFileId || previewClosing) return;
+      dismissMobileBackLayer('image-preview', closeImagePreviewNow);
+    }
+
+    function closeImagePreviewNow() {
       if (!previewFileId || previewClosing) return;
       previewNavigationRequestId++;
-      if (mobileViewQuery.matches && previewHistoryActive && !fromHistory) {
-        history.back();
-        return;
-      }
       previewClosing = true;
-      previewHistoryActive = false;
       if (mobileViewQuery.matches) {
         animateImagePreviewExit(finishImagePreviewClose);
         return;
@@ -5907,6 +6042,7 @@
       image.classList.add('hidden');
       previewNavigationPending = false;
       previewTouchStart = null;
+      forgetMobileBackLayer('image-preview');
     }
 
     function getPreviewSourceRect(fileId, sourceElement) {
@@ -5947,12 +6083,6 @@
         clone.remove();
         if (previewFileId === previewSourceFileId) image.style.opacity = '';
       };
-    }
-
-    function handleImagePreviewPopstate() {
-      if (!previewFileId || !previewHistoryActive) return;
-      previewHistoryActive = false;
-      closeImagePreview(true);
     }
 
     function animateImagePreviewExit(onFinish) {
@@ -7253,10 +7383,20 @@
       error.classList.add('hidden');
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
+      openMobileBackLayer(
+        'folder-dialog',
+        closeFolderDialogNow,
+        () => !dialog.classList.contains('hidden'),
+      );
       requestAnimationFrame(() => input.focus());
     }
 
     function closeFolderDialog() {
+      if (creatingFolder) return;
+      dismissMobileBackLayer('folder-dialog', closeFolderDialogNow);
+    }
+
+    function closeFolderDialogNow() {
       if (creatingFolder) return;
       const dialog = document.getElementById('folder-dialog');
       dialog.classList.add('hidden');
@@ -7683,12 +7823,22 @@
 
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
+      openMobileBackLayer(
+        'delete-dialog',
+        closeDeleteDialogNow,
+        () => !dialog.classList.contains('hidden'),
+      );
       requestAnimationFrame(() =>
         document.getElementById('btn-delete-confirm').focus()
       );
     }
 
     function closeDeleteDialog() {
+      if (deletingFile) return;
+      dismissMobileBackLayer('delete-dialog', closeDeleteDialogNow);
+    }
+
+    function closeDeleteDialogNow() {
       if (deletingFile) return;
       pendingDeleteItems = [];
       const dialog = document.getElementById('delete-dialog');
@@ -7991,6 +8141,11 @@
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
       syncStoragePasswordAvailability();
+      openMobileBackLayer(
+        'storage-dialog',
+        closeStorageDialogNow,
+        () => !dialog.classList.contains('hidden'),
+      );
       setTimeout(() => nameInput.focus(), 0);
     }
 
@@ -8004,6 +8159,10 @@
     }
 
     function closeStorageDialog() {
+      dismissMobileBackLayer('storage-dialog', closeStorageDialogNow);
+    }
+
+    function closeStorageDialogNow() {
       editingStorageLocationId = null;
       const dialog = document.getElementById('storage-dialog');
       dialog.classList.add('hidden');

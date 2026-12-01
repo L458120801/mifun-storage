@@ -21,7 +21,7 @@ type TestElement = {
     add: ReturnType<typeof vi.fn>;
     remove: ReturnType<typeof vi.fn>;
     toggle: ReturnType<typeof vi.fn>;
-    contains: ReturnType<typeof vi.fn>;
+    contains: (token: string) => boolean;
   };
   setAttribute: ReturnType<typeof vi.fn>;
   getAttribute: (name: string) => string | null;
@@ -45,6 +45,9 @@ function createPage(
   const elements = new Map<string, TestElement>();
   const storage = new Map<string, string>();
   const session = new Map<string, string>();
+  const historyEntries: Array<Record<string, unknown> | null> = [null];
+  let historyIndex = 0;
+  let context: ReturnType<typeof createContext>;
   if (savedScale !== undefined) storage.set("tgfs-grid-preview-scale", savedScale);
   if (savedView !== undefined) storage.set("tgfs-current-view", savedView);
   if (savedDirectory !== undefined) session.set("tgfs-current-directory", JSON.stringify(savedDirectory));
@@ -60,6 +63,7 @@ function createPage(
   const element = (id: string) => {
     if (!elements.has(id)) {
       const attributes = new Map<string, string>();
+      const classes = new Set<string>();
       elements.set(id, {
         value: "",
         innerText: "",
@@ -73,10 +77,14 @@ function createPage(
         clientWidth: 1000,
         scrollTop: 0,
         classList: {
-          add: vi.fn(),
-          remove: vi.fn(),
-          toggle: vi.fn(),
-          contains: vi.fn(() => false)
+          add: vi.fn((...tokens: string[]) => tokens.forEach(token => classes.add(token))),
+          remove: vi.fn((...tokens: string[]) => tokens.forEach(token => classes.delete(token))),
+          toggle: vi.fn((token: string, force?: boolean) => {
+            if (force ?? !classes.has(token)) classes.add(token);
+            else classes.delete(token);
+            return classes.has(token);
+          }),
+          contains: vi.fn((token: string) => classes.has(token))
         },
         setAttribute: vi.fn((name: string, value: string) => attributes.set(name, value)),
         getAttribute: name => attributes.get(name) || null,
@@ -91,7 +99,27 @@ function createPage(
     }
     return elements.get(id)!;
   };
-  const context = createContext({
+  const history = {
+    get state() {
+      return historyEntries[historyIndex];
+    },
+    pushState: vi.fn((state: Record<string, unknown>) => {
+      historyEntries.splice(historyIndex + 1);
+      historyEntries.push(state);
+      historyIndex++;
+    }),
+    back: vi.fn(() => {
+      if (historyIndex === 0) return;
+      historyIndex--;
+      runInContext("handleMobileBackLayerPopstate({ state: history.state })", context);
+    }),
+    forward: vi.fn(() => {
+      if (historyIndex >= historyEntries.length - 1) return;
+      historyIndex++;
+      runInContext("handleMobileBackLayerPopstate({ state: history.state })", context);
+    })
+  };
+  context = createContext({
     window: {
       location: { pathname: "/" },
       matchMedia: (query: string) => ({
@@ -114,14 +142,150 @@ function createPage(
     performance: { getEntriesByType: () => [{ type: navigationType }] },
     localStorage,
     sessionStorage,
+    history,
+    requestAnimationFrame: (callback: () => void) => callback(),
+    setTimeout,
+    clearTimeout,
     mockApiRequest: apiRequest
   });
   runInContext(script, context);
   runInContext("apiRequest = mockApiRequest", context);
-  return { context, element, storage, session };
+  return { context, element, storage, session, history };
 }
 
 describe("资源管理器导航栏", () => {
+  it("手机返回键先关闭最上层，再关闭底层界面", () => {
+    const page = createPage(vi.fn(), undefined, 375);
+    runInContext(`
+      previewLayerOpen = true;
+      previewSheetOpen = true;
+      openMobileBackLayer('image-preview',
+        () => { previewLayerOpen = false; },
+        () => previewLayerOpen);
+      openMobileBackLayer('image-preview-action-sheet',
+        () => { previewSheetOpen = false; },
+        () => previewSheetOpen);
+    `, page.context);
+
+    page.history.back();
+    expect(runInContext("previewSheetOpen", page.context)).toBe(false);
+    expect(runInContext("previewLayerOpen", page.context)).toBe(true);
+    expect(page.history.state).toMatchObject({ __mifunMobileBackGuard: true });
+
+    page.history.back();
+    expect(runInContext("previewLayerOpen", page.context)).toBe(false);
+    expect(page.history.state).toBeNull();
+  });
+
+  it("管理员登录弹窗消费手机返回键，不离开当前页面", () => {
+    const page = createPage(vi.fn(), undefined, 375);
+    runInContext("openAdminDialog()", page.context);
+    expect(page.history.pushState).toHaveBeenCalledOnce();
+
+    page.history.back();
+
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+    expect(page.history.state).toBeNull();
+  });
+
+  it("桌面打开的管理员弹窗切到手机后补上返回拦截", () => {
+    const page = createPage();
+    runInContext("openAdminDialog()", page.context);
+    expect(page.history.pushState).not.toHaveBeenCalled();
+
+    runInContext(`
+      hasViewPreference = true;
+      mobileViewQuery.matches = true;
+      handleResponsiveViewChange({ matches: true });
+    `, page.context);
+    expect(page.history.pushState).toHaveBeenCalledOnce();
+
+    page.history.back();
+
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+    expect(page.history.state).toBeNull();
+  });
+
+  it("桌面已打开的多层界面切到手机后仍按后进先关", () => {
+    const page = createPage();
+    runInContext(`
+      firstLayerOpen = true;
+      secondLayerOpen = true;
+      openMobileBackLayer('context-menu',
+        () => { firstLayerOpen = false; },
+        () => firstLayerOpen);
+      openMobileBackLayer('public-link-dialog',
+        () => { secondLayerOpen = false; },
+        () => secondLayerOpen);
+      hasViewPreference = true;
+      mobileViewQuery.matches = true;
+      handleResponsiveViewChange({ matches: true });
+    `, page.context);
+    expect(page.history.pushState).toHaveBeenCalledOnce();
+
+    page.history.back();
+    expect(runInContext("secondLayerOpen", page.context)).toBe(false);
+    expect(runInContext("firstLayerOpen", page.context)).toBe(true);
+    expect(page.history.pushState).toHaveBeenCalledTimes(2);
+
+    page.history.back();
+    expect(runInContext("firstLayerOpen", page.context)).toBe(false);
+    expect(page.history.state).toBeNull();
+  });
+
+  it("桌面打开并关闭弹窗不新增浏览器历史状态", () => {
+    const page = createPage();
+    runInContext("openAdminDialog(); closeAdminDialog()", page.context);
+
+    expect(page.history.pushState).not.toHaveBeenCalled();
+    expect(page.history.back).not.toHaveBeenCalled();
+  });
+
+  it("关闭最后一个弹窗后保留空闲返回边界，前进恢复时不关闭弹层", () => {
+    const page = createPage(vi.fn(), undefined, 375);
+    runInContext("openAdminDialog(); closeAdminDialog()", page.context);
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+    expect(page.history.state).toMatchObject({ __mifunMobileBackGuard: true });
+    expect(page.history.back).not.toHaveBeenCalled();
+
+    page.history.back();
+    expect(page.history.state).toBeNull();
+    expect(runInContext("mobileBackGuardActive", page.context)).toBe(false);
+
+    page.history.forward();
+    expect(page.history.state).toMatchObject({ __mifunMobileBackGuard: true });
+    expect(runInContext("mobileBackGuardActive", page.context)).toBe(true);
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+    expect(runInContext("mobileBackLayers.length", page.context)).toBe(0);
+  });
+
+  it("关闭最后一个弹窗后立即重新打开，返回只关闭新弹窗", () => {
+    const page = createPage(vi.fn(), undefined, 375);
+    runInContext("openAdminDialog(); closeAdminDialog(); openAdminDialog()", page.context);
+
+    expect(page.history.pushState).toHaveBeenCalledOnce();
+    expect(page.history.back).not.toHaveBeenCalled();
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(false);
+
+    page.history.back();
+
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+    expect(page.history.state).toBeNull();
+  });
+
+  it("正在验证管理员身份时保留弹窗并继续拦截返回", () => {
+    const page = createPage(vi.fn(), undefined, 375);
+    runInContext("openAdminDialog(); adminAuthenticating = true", page.context);
+
+    page.history.back();
+
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(false);
+    expect(page.history.pushState).toHaveBeenCalledTimes(2);
+    runInContext("adminAuthenticating = false", page.context);
+    page.history.back();
+    expect(page.element("admin-dialog").classList.contains("hidden")).toBe(true);
+  });
+
   it("移除博客图标并将 GitHub 图标指向指定仓库", () => {
     expect(html).not.toContain('title="访问 kuraa.cc 博客"');
     expect(html).toContain('href="https://github.com/L458120801/mifun-storage"');
@@ -423,7 +587,7 @@ describe("资源管理器导航栏", () => {
   });
 
   it("使用只显示当前倍率的按钮作为滑块面板入口", () => {
-    expect(html).toContain('id="preview-scale-input" type="range" min="1" max="5" step="0.2" value="1"');
+    expect(html).toContain('id="preview-scale-input" type="range" min="1" max="5" step="0.2" value="2"');
     const controlStart = html.indexOf('<div id="preview-scale-control"');
     const scaleControl = html.slice(controlStart, html.indexOf("</div>", controlStart));
     expect(scaleControl).toContain('id="preview-scale-toggle" type="button"');
@@ -466,6 +630,8 @@ describe("资源管理器导航栏", () => {
   });
 
   it("从本地恢复倍率并在拖动时保存", () => {
+    expect(runInContext("gridPreviewScale", createPage().context)).toBe(2);
+    expect(runInContext("readGridPreviewScale()", createPage(vi.fn(), "1").context)).toBe(1);
     const page = createPage(vi.fn(), "2.6");
     expect(runInContext("gridPreviewScale", page.context)).toBe(2.6);
     runInContext("renderContent = () => {}; handleGridPreviewScaleInput({ currentTarget: { valueAsNumber: 4.8 } })", page.context);
@@ -502,7 +668,7 @@ describe("资源管理器导航栏", () => {
   it("放大时按可用宽度减少网格列数并扩展虚拟行高", () => {
     const page = createPage();
     const contentArea = page.element("content-area");
-    expect(runInContext("directoryGridColumns()", page.context)).toBe(8);
+    expect(runInContext("directoryGridColumns()", page.context)).toBe(7);
     runInContext("gridPreviewScale = 5", page.context);
     expect(runInContext("directoryGridColumns()", page.context)).toBe(3);
     expect(runInContext("gridCardHeight()", page.context)).toBe(336);
