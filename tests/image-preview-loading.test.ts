@@ -162,9 +162,7 @@ describe("压缩预览进度", () => {
 
     expect(preview.fetchContentResponse).toHaveBeenCalledOnce();
     expect(preview.requireContentResponse).not.toHaveBeenCalled();
-    expect((preview.elements.get("image-preview-screen-progress")!.classList as {
-      remove: ReturnType<typeof vi.fn>;
-    }).remove).not.toHaveBeenCalled();
+    expect(preview.elements.has("image-preview-screen-progress")).toBe(false);
     expect(html).not.toContain("btn-image-preview-original");
     expect(script).not.toContain("function viewOriginalImage");
   });

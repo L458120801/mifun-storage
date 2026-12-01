@@ -38,6 +38,7 @@ function createPage(api = vi.fn()) {
       getElementById: (id: string) => id === "content-area" ? container : null,
     },
     URLSearchParams,
+    performance: { getEntriesByType: () => [] },
     setTimeout,
     clearTimeout,
     requestAnimationFrame: (callback: () => void) => {

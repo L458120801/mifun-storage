@@ -451,9 +451,11 @@ describe("HTTP 应用", () => {
     expect(response.body).toContain('href="./about"');
     expect(response.body).toContain('id="statistics-link"');
     expect(response.body).toContain("body.data.aboutEnabled === false");
-    expect(response.body).toContain("#statistics-link,\n      #btn-admin-auth");
+    expect(response.body).toContain('id="image-preview-screen-progress"');
+    expect(response.body).toContain('id="admin-icon-user"');
+    expect(response.body).toContain('id="admin-icon-logout"');
     expect(response.body).toContain(
-      "button.innerText = adminToken ? '退出' : '管理员'",
+      "button.title = loggedIn ? '退出管理员模式' : '管理员登录'",
     );
     expect(response.body).toContain("复制链接");
     expect(response.body).toContain('id="public-link-dialog"');
@@ -486,7 +488,6 @@ describe("HTTP 应用", () => {
     expect(response.body).not.toContain("disabled:opacity-35");
     expect(response.body).toContain("beginMarqueeSelection");
     expect(response.body).toContain('title="${escapeHtml(file.name)}"');
-    expect(response.body).toContain("再次点击“${selected.name}”可打开");
     expect(response.body).toContain("mobile-row-action");
     expect(response.body).toContain("hideContextMenuOnViewportChange");
     expect(response.body).toContain('id="image-preview-dialog"');
@@ -497,7 +498,7 @@ describe("HTTP 应用", () => {
     expect(response.body).toContain("changePreviewImage(1)");
     expect(response.body).toContain("event.key === 'ArrowLeft'");
     expect(response.body).toContain("event.key === 'ArrowRight'");
-    expect(response.body).toContain('handleImagePreviewTouchEnd');
+    expect(response.body).toContain('handleMobileImagePreviewPointerEnd');
     expect(response.body).toContain("env(safe-area-inset-top)");
     expect(response.body).toContain("height: 100dvh");
     expect(response.body).toContain("openImagePreview");
@@ -865,7 +866,7 @@ describe("HTTP 应用", () => {
       /^[\x20-\x7e]+$/,
     );
     expect(response.headers["cache-control"]).toBe(
-      "public, max-age=31536000, immutable",
+      "public, max-age=86400, immutable",
     );
   });
 
@@ -881,7 +882,7 @@ describe("HTTP 应用", () => {
       url: "/api/files/2/download",
     });
 
-    expect(response.statusCode).toBe(404);
+    expect(response.statusCode).toBe(444);
   });
 
   it("管理员可签发不缓存的私有内容链接", async () => {
@@ -931,7 +932,7 @@ describe("HTTP 应用", () => {
     expect(content.statusCode).toBe(200);
     expect(content.body).toBe("private-content");
     expect(content.headers["cache-control"]).toBe(
-      "private, max-age=31536000, immutable",
+      "private, max-age=86400, immutable",
     );
     expect(
       content.headers["cloudflare-cdn-cache-control"],

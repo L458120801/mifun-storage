@@ -21,6 +21,7 @@ function createPage(pathname = "/") {
       body: { appendChild: vi.fn() },
     },
     URLSearchParams,
+    performance: { getEntriesByType: () => [] },
     htmlPreview,
     imagePreview,
   });

@@ -26,6 +26,7 @@ function createPage() {
       querySelectorAll: () => [targetElement],
     },
     URLSearchParams,
+    performance: { getEntriesByType: () => [] },
     requestAnimationFrame: (callback: () => void) => queueMicrotask(callback),
     api, loadWindow, selection, savePosition, refresh, toast,
   });
