@@ -167,6 +167,77 @@ describe("压缩预览进度", () => {
     expect(script).not.toContain("function viewOriginalImage");
   });
 
+  it("缓存探测抛错时继续网络请求，并在等待响应期间显示进度环", async () => {
+    let resolveNetworkResponse = (_response: object) => {};
+    const pendingNetworkResponse = new Promise<object>(resolve => {
+      resolveNetworkResponse = resolve;
+    });
+    let markNetworkStarted = () => {};
+    const networkStarted = new Promise<void>(resolve => {
+      markNetworkStarted = resolve;
+    });
+    const networkResponse = {
+      headers: {
+        get: (name: string) => ({
+          "content-length": "4",
+          "x-image-width": "2400",
+          "x-image-height": "3600",
+        })[name as "content-length" | "x-image-width" | "x-image-height"],
+      },
+      body: {
+        getReader: () => {
+          let readCount = 0;
+          return {
+            read: vi.fn(async () => {
+              readCount++;
+              return readCount === 1
+                ? { done: false, value: new Uint8Array(4) }
+                : { done: true, value: undefined };
+            }),
+          };
+        },
+      },
+    };
+    const preview = createPreviewContext({}, {});
+    preview.fetchContentResponse.mockRejectedValueOnce(new Error("cache probe failed"));
+    preview.requireContentResponse.mockImplementationOnce(() => {
+      markNetworkStarted();
+      return pendingNetworkResponse;
+    });
+
+    const loading = runInContext("loadScreenPreview(previewFile)", preview.context) as Promise<boolean>;
+    await networkStarted;
+
+    const progress = preview.elements.get("image-preview-screen-progress")!;
+    expect((progress.classList as { remove: ReturnType<typeof vi.fn> }).remove)
+      .toHaveBeenCalledWith("invisible");
+    expect((progress.attributes as Map<string, string>).get("aria-valuenow")).toBe("0");
+
+    resolveNetworkResponse(networkResponse);
+    await expect(loading).resolves.toBe(true);
+    expect(preview.requireContentResponse).toHaveBeenCalledOnce();
+  });
+
+  it("普通网络请求失败时收起进度环并显示错误", async () => {
+    const preview = createPreviewContext({ ok: false }, {});
+    preview.requireContentResponse.mockRejectedValueOnce(new Error("HTTP 500"));
+
+    await expect(
+      runInContext("loadScreenPreview(previewFile)", preview.context) as Promise<boolean>
+    ).resolves.toBe(false);
+
+    const progress = preview.elements.get("image-preview-screen-progress")!;
+    expect((progress.classList as { remove: ReturnType<typeof vi.fn> }).remove)
+      .toHaveBeenCalledWith("invisible");
+    expect((progress.classList as { add: ReturnType<typeof vi.fn> }).add)
+      .toHaveBeenCalledWith("invisible");
+    expect((preview.elements.get("image-preview-error")!.classList as {
+      remove: ReturnType<typeof vi.fn>;
+    }).remove).toHaveBeenCalledWith("hidden");
+    expect(preview.elements.get("image-preview-error-message")!.innerText)
+      .toBe("无法加载图片预览：HTTP 500");
+  });
+
   it("切换图片后旧的缓存探测不会覆盖当前进度", async () => {
     let resolveFirstProbe = (_response: object) => {};
     const firstProbe = new Promise<object>(resolve => {

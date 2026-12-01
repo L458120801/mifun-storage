@@ -5872,14 +5872,14 @@
           const cachedResponse = await fetchContentResponse(file, 'screen-preview', {
             cache: 'only-if-cached',
             mode: 'same-origin'
-          });
+          }).catch(() => null);
           if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
-          const fromCache = cachedResponse.ok;
+          const fromCache = cachedResponse?.ok === true;
+          if (!fromCache) setScreenPreviewProgress(0);
           const response = fromCache
             ? cachedResponse
             : await requireContentResponse(file, 'screen-preview');
           if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
-          if (!fromCache) setScreenPreviewProgress(0);
           const originalWidth = Number(response.headers.get('x-image-width'));
           const originalHeight = Number(response.headers.get('x-image-height'));
           let previewBlob;
