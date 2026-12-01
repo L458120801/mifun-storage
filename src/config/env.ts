@@ -56,6 +56,24 @@ const envSchema = z.object({
     .int()
     .positive()
     .default(20 * 1024 * 1024),
+  FILE_CACHE_TTL_HOURS: z.coerce
+    .number()
+    .int()
+    .min(0)
+    .default(24),
+  FILE_CACHE_MAX_SIZE_MIB: z.coerce
+    .number()
+    .int()
+    .positive()
+    .default(1024),
+}).superRefine((config, context) => {
+  if (config.FILE_CACHE_MAX_SIZE_MIB * 1024 * 1024 < config.MAX_DOWNLOAD_SIZE) {
+    context.addIssue({
+      code: "custom",
+      path: ["FILE_CACHE_MAX_SIZE_MIB"],
+      message: "换算为字节后必须不小于 MAX_DOWNLOAD_SIZE",
+    });
+  }
 });
 
 export type AppConfig = z.infer<typeof envSchema>;

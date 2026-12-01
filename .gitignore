@@ -3,6 +3,7 @@ dist/
 .env
 coverage/
 data/
+cache/
 generated/
 *.log
 .DS_Store

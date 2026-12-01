@@ -1,16 +1,16 @@
 # 米饭云盘
 
-米饭云盘是一个基于 Telegram Channel ，无限容量，不占用本机与服务器空间的小文件存储系统，尤其适合部署为
+米饭云盘是一个基于 Telegram Channel 长期保存原文件、无需依赖服务器持久磁盘空间的小文件存储系统，尤其适合部署为
 **个人图床 / Markdown 图床**，用于长期保存并外链访问博客、笔记和论坛中的图片：
 
 - 在线 Demo：[https://p.kuraa.cc](https://p.kuraa.cc)  （仅提供测试预览，该 Demo 已转移到备用服务器，不为联通质量负责。）
-- Docker 镜像：[andyskaura/mifun-storage](https://hub.docker.com/r/andyskaura/mifun-storage)
+- Docker 镜像：[l458120801/mifun-storage](https://hub.docker.com/r/l458120801/mifun-storage)
 
 ![米饭云盘界面预览](https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/assets/a6df08d1-83e9-4010-a5a6-4005c52e0a57.png)
 
 - SQLite 或 MySQL 仅保存目录、文件元数据和 Telegram 映射；
-- 文件二进制只存储在 Telegram Channel；
-- 上传和下载均使用 Node.js Stream，不写本地临时文件；
+- Telegram Channel 保存原始文件；使用 Compose 部署时，服务器会在 Compose 文件旁的 `cache/` 目录临时缓存近期访问的原文件和图片预览；
+- 上传通过 Node.js Stream 传输；首次读取文件时写入缓存，后续预览和下载复用缓存；
 - 不包含用户、权限、分享、去重系统。
 
 ## 环境要求
@@ -43,7 +43,7 @@ MySQL 8.x。
 
 图床是本项目的核心使用场景之一。图片上传后可通过公开的预览接口以内联方式
 访问，适合嵌入网页或 Markdown；原图和缩略图均由 Telegram Channel 保存，
-应用服务器只负责流式转发，无需为图片文件准备本地磁盘空间。
+应用服务器只会按 TTL 和容量上限缓存近期访问的文件，不作为原文件的长期存储。
 
 典型用途包括：
 
@@ -112,10 +112,10 @@ npm run prisma:deploy
 
 ## Docker 部署
 
-Docker Hub 镜像地址：[andyskaura/mifun-storage](https://hub.docker.com/r/andyskaura/mifun-storage)
+Docker Hub 镜像地址：[l458120801/mifun-storage](https://hub.docker.com/r/l458120801/mifun-storage)
 
 ```text
-andyskaura/mifun-storage:latest
+l458120801/mifun-storage:latest
 ```
 
 ### 方案一：使用 Docker Compose（推荐）
@@ -139,8 +139,8 @@ curl -o .env https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/.en
 docker compose up -d
 ```
 
-Compose 会自动拉取 `andyskaura/mifun-storage:latest`，通过 `.env` 注入
-配置，将 SQLite 数据库持久化到 `mifun-storage_data` 命名卷，发布 `3000` 端口，
+Compose 会自动拉取 `l458120801/mifun-storage:latest`，通过 `.env` 注入
+配置，将 SQLite 数据库和临时文件缓存分别保存在 Compose 文件同目录的 `data/`、`cache/`，发布 `3000` 端口，
 并在 Docker 或主机重启后恢复服务。
 
 查看运行状态和日志：
@@ -166,7 +166,7 @@ docker compose pull
 docker compose up -d
 ```
 
-更新会重建应用容器，但不会删除 `mifun-storage_data` 中的 SQLite 数据。确认新版
+更新会重建应用容器，但不会删除 `data/` 和 `cache/` 目录。确认新版
 运行正常后，可以清理不再使用的旧镜像：
 
 ```bash
@@ -188,7 +188,7 @@ Watchtower 需要挂载 Docker Socket，拥有较高的宿主机 Docker 管理�
 docker compose down
 ```
 
-不要运行 `docker compose down -v`，其中 `-v` 会删除 `mifun-storage_data` 数据卷。
+Compose 部署使用宿主机目录挂载，运行 `docker compose down -v` 不会删除 `data/` 或 `cache/`。SQLite 数据库位于 `data/`，请按需备份该目录。
 
 ### 方案二：直接使用 Docker 镜像
 
@@ -201,21 +201,22 @@ curl -o .env https://raw.githubusercontent.com/AndySkaura/mifun-storage/main/.en
 填写 Telegram 配置后，直接拉取并运行 Docker Hub 镜像：
 
 ```bash
-docker pull andyskaura/mifun-storage:latest
+docker pull l458120801/mifun-storage:latest
 docker run -d \
   --name mifun-storage \
   --restart unless-stopped \
   --env-file .env \
   -e HOST=0.0.0.0 \
   -v mifun_storage_data:/app/data \
+  -v mifun_storage_cache:/app/cache \
   -p 3000:3000 \
-  andyskaura/mifun-storage:latest
+  l458120801/mifun-storage:latest
 ```
 
 直接使用镜像时，后续更新需要拉取新镜像并重建容器：
 
 ```bash
-docker pull andyskaura/mifun-storage:latest
+docker pull l458120801/mifun-storage:latest
 docker stop mifun-storage
 docker rm mifun-storage
 docker run -d \
@@ -224,15 +225,16 @@ docker run -d \
   --env-file .env \
   -e HOST=0.0.0.0 \
   -v mifun_storage_data:/app/data \
+  -v mifun_storage_cache:/app/cache \
   -p 3000:3000 \
-  andyskaura/mifun-storage:latest
+  l458120801/mifun-storage:latest
 ```
 
 `docker restart mifun-storage` 不会更新镜像，仅执行 `docker pull` 也不会替换正在运行
-的容器。上述重建过程不会删除 `mifun-storage_data` 命名卷。
+的容器。上述重建过程不会删除 `mifun_storage_data` 或 `mifun_storage_cache` 命名卷。
 
 SQLite 仅适合运行一个应用实例；不要让多个容器共享同一个 SQLite 文件。
-`mifun-storage_data` 卷需要纳入备份。
+`mifun_storage_data` 卷需要纳入备份；临时缓存卷无需备份。
 
 ### 使用外部 MySQL
 
@@ -246,7 +248,14 @@ TELEGRAM_STORAGE_CHAT_ID=-1001234567890
 ADMIN_TOKEN=
 MAX_UPLOAD_SIZE=52428800
 MAX_DOWNLOAD_SIZE=20971520
+FILE_CACHE_TTL_HOURS=24
+FILE_CACHE_MAX_SIZE_MIB=1024
 ```
+
+服务器文件缓存默认保留 1 天，按最近使用时间续期；缓存总容量默认 1 GiB，满额时淘汰最久未使用的文件。
+将 `FILE_CACHE_TTL_HOURS` 设为 `0` 可关闭按时间过期；缓存仍受容量上限约束，满额后仍按 LRU 淘汰。
+使用 Compose 部署时缓存数据保存在 Compose 文件同目录的 `cache/`；上面的直接 Docker 运行示例使用 `mifun_storage_cache` 命名卷。`FILE_CACHE_TTL_HOURS` 和
+`FILE_CACHE_MAX_SIZE_MIB` 可在 `.env` 中调整；缓存容量换算为字节后必须不小于 `MAX_DOWNLOAD_SIZE`。
 
 构建迁移镜像并执行一次数据库迁移：
 
@@ -263,8 +272,9 @@ docker run -d \
   --restart unless-stopped \
   --env-file .env \
   -e HOST=0.0.0.0 \
+  -v mifun_storage_cache:/app/cache \
   -p 3000:3000 \
-  andyskaura/mifun-storage:latest
+  l458120801/mifun-storage:latest
 ```
 
 容器中的 `HOST` 默认为 `0.0.0.0`，`PORT` 默认为 `3000`。如果外部
@@ -275,7 +285,7 @@ MySQL 只允许内网访问，应确保容器所在主机和 Docker 网络可以
 
 CDN、反向代理均为可选组件。无论使用哪种产品，都应遵循：
 
-- 公共内容 `/api/files/content/...` 可长期缓存；撤销链接时需主动 purge。
+- 公共文件内容 `/api/files/content/...` 缓存 1 天，缩略图缓存 1 年；撤销链接时需主动 purge。
 - 私有内容 `/api/files/private-content/...` 不得由共享缓存保存，并须转发
   `Authorization` 请求头。
 - 尽量不要覆盖服务端返回的 `private`、`no-store` 和 `Vary: Authorization`。
@@ -293,8 +303,8 @@ location ^~ /api/files/private-content/ {
     proxy_cache off;
 }
 
-# 公共内容：由应用返回长期缓存响应头
-location ~ ^/api/files/content/[A-Za-z0-9_-]+/(download|preview|thumbnail)$ {
+# 公共内容：保留应用返回的缓存时长
+location ~ ^/api/files/content/[A-Za-z0-9_-]+/(download|preview|thumbnail|screen-preview|image-tile)$ {
     proxy_pass http://127.0.0.1:3000;
     proxy_set_header Host $host;
 }
@@ -307,11 +317,11 @@ location ~ ^/api/files/content/[A-Za-z0-9_-]+/(download|preview|thumbnail)$ {
 任意 CDN 均可设置等价规则：
 
 1. URI 前缀为 `/api/files/private-content/`：绕过缓存。
-2. 匹配 `/api/files/content/<token>/(download|preview|thumbnail)`：允许长期缓存。
+2. 匹配 `/api/files/content/<token>/(download|preview|screen-preview|image-tile)`：缓存 1 天；`thumbnail` 缓存 1 年。
 3. 确保私有内容的绕过规则最终生效，并在公共链接失效时 purge 对应 URL。
 
 Cloudflare 中可分别配置一条 `Bypass cache` 规则和一条公共内容
-`Eligible for cache` 规则；公共内容 Edge TTL 可设为一年。
+`Eligible for cache` 规则；Edge TTL 遵循应用响应头。
 
 ## 管理员鉴权
 
@@ -497,7 +507,8 @@ curl -X POST 'http://localhost:3000/api/files/upload?parentId=1' \
 curl -OJ http://localhost:3000/api/files/content/<contentToken>/download
 ```
 
-服务从 Telegram 获取文件流并直接转发给 HTTP 客户端，不落盘。
+首次读取时服务将 Telegram 文件写入缓存目录，再从缓存流式响应；后续预览和下载会复用同一份缓存。
+缓存按 `.env` 配置的时长续期；`FILE_CACHE_TTL_HOURS=0` 时不按时间过期。无论 TTL 设置为何值，容量满时都会按最近使用时间淘汰。
 使用 Telegram 官方 Bot API 时，下载文件上限为 **20 MiB**。应用默认通过
 `MAX_DOWNLOAD_SIZE=20971520` 在请求 Telegram 前拒绝超限文件，并返回
 `DOWNLOAD_FILE_TOO_LARGE`，避免上游错误表现为 HTTP 500。调大
@@ -520,8 +531,8 @@ Content-Type: application/json
 {"fileIds":["2","3"]}
 ```
 
-返回的 token 不会自动过期；`m=p` 表示预览、`m=d` 表示下载，`m=t` 表示
-缩略图：
+返回的 token 不会自动过期；`m=p` 表示预览、`m=d` 表示下载、`m=t` 表示
+缩略图、`m=s` 表示压缩屏幕预览、`m=i` 表示原图区域图块：
 
 ```bash
 curl -H 'Authorization: Bearer <ADMIN_TOKEN>' \

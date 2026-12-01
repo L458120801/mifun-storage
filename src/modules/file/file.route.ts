@@ -20,6 +20,8 @@ export function createFileRoutes(
     app.post("/:id/copy", controller.copyFile);
     app.get("/private-content/:token", controller.privateContent);
     app.get("/content/:token/thumbnail", controller.thumbnailImage);
+    app.get("/content/:token/screen-preview", controller.screenPreviewImage);
+    app.get("/content/:token/image-tile", controller.imageTile);
     app.get("/content/:token/preview", controller.previewImage);
     app.get("/content/:token/download", controller.downloadFile);
     app.delete("/:id", controller.deleteFile);

@@ -12,6 +12,7 @@ import type {
   FilePageOptions,
   FileSortBy,
   SortOrder,
+  ImageTileRegion,
 } from "./file.types.js";
 
 interface PageQuery {
@@ -44,6 +45,19 @@ interface PrivateContentLinksBody {
 
 interface PrivateContentQuery {
   m?: string;
+  left?: string;
+  top?: string;
+  width?: string;
+  height?: string;
+  size?: string;
+}
+
+interface ImageTileQuery {
+  left?: string;
+  top?: string;
+  width?: string;
+  height?: string;
+  size?: string;
 }
 
 interface CreateFolderBody {
@@ -79,6 +93,8 @@ const privateContentModes: Record<string, PrivateContentMode> = {
   p: "preview",
   d: "download",
   t: "thumbnail",
+  s: "screen-preview",
+  i: "image-tile",
 };
 
 export class FileController {
@@ -431,7 +447,7 @@ export class FileController {
     reply
       .header("content-type", safeMimeType(result.mimeType))
       .header("content-length", result.size.toString())
-      .header("cache-control", "public, max-age=31536000, immutable")
+      .header("cache-control", "public, max-age=86400, immutable")
       .header(
         "content-disposition",
         createContentDisposition(result.filename),
@@ -467,7 +483,45 @@ export class FileController {
         "content-disposition",
         createContentDisposition(result.filename, "inline"),
       )
-      .header("cache-control", "public, max-age=31536000, immutable")
+      .header("cache-control", "public, max-age=86400, immutable")
+      .header("x-content-type-options", "nosniff");
+    await reply.send(result.stream);
+  };
+
+  screenPreviewImage = async (
+    request: FastifyRequest<{ Params: ContentTokenParams }>,
+    reply: FastifyReply,
+  ): Promise<void> => {
+    const result = await this.service.screenPreviewByContentToken(
+      request.params.token,
+    );
+    reply
+      .header("content-type", result.mimeType)
+      .header("content-length", result.size.toString())
+      .header("content-disposition", createContentDisposition(result.filename, "inline"))
+      .header("cache-control", "public, max-age=86400, immutable")
+      .header("x-image-width", result.originalWidth.toString())
+      .header("x-image-height", result.originalHeight.toString())
+      .header("x-content-type-options", "nosniff");
+    await reply.send(result.stream);
+  };
+
+  imageTile = async (
+    request: FastifyRequest<{
+      Params: ContentTokenParams;
+      Querystring: ImageTileQuery;
+    }>,
+    reply: FastifyReply,
+  ): Promise<void> => {
+    const result = await this.service.imageTileByContentToken(
+      request.params.token,
+      parseImageTileRegion(request.query),
+    );
+    reply
+      .header("content-type", result.mimeType)
+      .header("content-length", result.size.toString())
+      .header("content-disposition", createContentDisposition(result.filename, "inline"))
+      .header("cache-control", "public, max-age=86400, immutable")
       .header("x-content-type-options", "nosniff");
     await reply.send(result.stream);
   };
@@ -538,13 +592,18 @@ export class FileController {
       throw new AppError(
         400,
         "INVALID_PRIVATE_CONTENT_MODE",
-        "m 必须是 p、d 或 t",
+        "m 必须是 p、d、t、s 或 i",
       );
     }
+
+    const region = mode === "image-tile"
+      ? parseImageTileRegion(request.query)
+      : undefined;
 
     const result = await this.service.downloadPrivateContent(
       request.params.token,
       mode,
+      region,
     );
     let mimeType = safeMimeType(result.mimeType);
     if (mode === "thumbnail") {
@@ -563,6 +622,8 @@ export class FileController {
         );
       }
       mimeType = previewContentType;
+    } else if (mode === "screen-preview" || mode === "image-tile") {
+      mimeType = "image/webp";
     }
 
     reply
@@ -576,11 +637,18 @@ export class FileController {
       )
       .header(
         "cache-control",
-        "private, max-age=31536000, immutable",
+        mode === "thumbnail"
+          ? "private, max-age=31536000, immutable"
+          : "private, max-age=86400, immutable",
       )
       .header("cloudflare-cdn-cache-control", "no-store")
       .header("vary", "Authorization")
       .header("x-content-type-options", "nosniff");
+    if (mode === "screen-preview" && "originalWidth" in result) {
+      reply
+        .header("x-image-width", result.originalWidth.toString())
+        .header("x-image-height", result.originalHeight.toString());
+    }
     if (result.size > 0n) {
       reply.header("content-length", result.size.toString());
     }
@@ -800,6 +868,36 @@ function storageTokenFor(
   storageLocationId: bigint,
 ): string | undefined {
   return storageTokens(request)[storageLocationId.toString()];
+}
+
+function parseImageTileRegion(query: ImageTileQuery | PrivateContentQuery): ImageTileRegion {
+  const left = Number(query.left);
+  const top = Number(query.top);
+  const width = Number(query.width);
+  const height = Number(query.height);
+  const size = Number(query.size);
+  if (
+    !Number.isSafeInteger(left) ||
+    !Number.isSafeInteger(top) ||
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(size) ||
+    left < 0 ||
+    top < 0 ||
+    width < 1 ||
+    width > 2048 ||
+    height < 1 ||
+    height > 2048 ||
+    size < 1 ||
+    size > 512
+  ) {
+    throw new AppError(
+      400,
+      "INVALID_IMAGE_REGION",
+      "图块参数超出有效范围",
+    );
+  }
+  return { left, top, width, height, size };
 }
 
 function createContentDisposition(

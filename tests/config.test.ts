@@ -16,7 +16,32 @@ describe("loadConfig", () => {
     expect(config.WEB_BASE_PATH).toBe("");
     expect(config.MAX_UPLOAD_SIZE).toBe(50 * 1024 * 1024);
     expect(config.MAX_DOWNLOAD_SIZE).toBe(20 * 1024 * 1024);
+    expect(config.FILE_CACHE_TTL_HOURS).toBe(24);
+    expect(config.FILE_CACHE_MAX_SIZE_MIB).toBe(1024);
     expect(config.ADMIN_TOKEN).toBe("test-admin-token-with-at-least-32-characters");
+  });
+
+  it("使用小时和 MiB 解析缓存配置并校验容量", () => {
+    const baseEnvironment = {
+      TELEGRAM_BOT_TOKEN: "token",
+      TELEGRAM_STORAGE_CHAT_ID: "-1001234567890",
+    };
+    const config = loadConfig({
+      ...baseEnvironment,
+      FILE_CACHE_TTL_HOURS: "36",
+      FILE_CACHE_MAX_SIZE_MIB: "2048",
+    });
+
+    expect(config.FILE_CACHE_TTL_HOURS * 60 * 60 * 1000).toBe(36 * 60 * 60 * 1000);
+    expect(config.FILE_CACHE_MAX_SIZE_MIB * 1024 * 1024).toBe(2 * 1024 * 1024 * 1024);
+    expect(loadConfig({
+      ...baseEnvironment,
+      FILE_CACHE_TTL_HOURS: "0",
+    }).FILE_CACHE_TTL_HOURS).toBe(0);
+    expect(() => loadConfig({
+      ...baseEnvironment,
+      FILE_CACHE_MAX_SIZE_MIB: "19",
+    })).toThrow("FILE_CACHE_MAX_SIZE_MIB");
   });
 
   it("规范化 Web 访问子路径并拒绝非路径值", () => {

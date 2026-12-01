@@ -1,6 +1,6 @@
 services:
   tgfs:
-    image: andyskaura/mifun-storage:latest
+    image: l458120801/mifun-storage:latest
     container_name: tgfs
     restart: unless-stopped
     env_file:
@@ -10,7 +10,8 @@ services:
     ports:
       - "${PORT:-3000}:${PORT:-3000}"
     volumes:
-      - tgfs_data:/app/data
+      - ./data:/app/data
+      - ./cache:/app/cache
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
 
@@ -27,7 +28,3 @@ services:
       WATCHTOWER_POLL_INTERVAL: "3600"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-
-volumes:
-  tgfs_data:
-    name: tgfs_data

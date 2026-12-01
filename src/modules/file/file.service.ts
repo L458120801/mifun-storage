@@ -1,12 +1,17 @@
 import { extname } from "node:path";
+import { createReadStream, createWriteStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import {
   createHmac,
   randomBytes,
   scrypt,
   timingSafeEqual,
 } from "node:crypto";
-import type { Readable } from "node:stream";
+import sharp from "sharp";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { AppError } from "../../utils/app-error.js";
+import { FileCache } from "./file-cache.js";
 import type {
   FileDto,
   FilePage,
@@ -14,8 +19,10 @@ import type {
   FilePageOptions,
   FileRecord,
   FileRepository,
+  StoredFileRecord,
   AnonymousAccess,
   TelegramStorage,
+  ImageTileRegion,
 } from "./file.types.js";
 import { toFileDto } from "./file.types.js";
 
@@ -36,7 +43,17 @@ export interface DownloadResult {
   size: bigint;
 }
 
-export type PrivateContentMode = "preview" | "download" | "thumbnail";
+export interface ScreenPreviewResult extends DownloadResult {
+  originalWidth: number;
+  originalHeight: number;
+}
+
+export type PrivateContentMode =
+  | "preview"
+  | "download"
+  | "thumbnail"
+  | "screen-preview"
+  | "image-tile";
 
 export interface PrivateContentLinkDto {
   fileId: string;
@@ -60,6 +77,7 @@ export class FileService {
     private readonly telegram: TelegramStorage,
     private readonly maxDownloadSize = 20 * 1024 * 1024,
     private readonly onRollbackError: (error: unknown) => void = () => {},
+    private readonly fileCache?: FileCache,
   ) {}
 
   async createFolder(input: {
@@ -362,6 +380,24 @@ export class FileService {
     return this.createFileDownloadResult(file);
   }
 
+  async screenPreviewByContentToken(
+    contentToken: string,
+  ): Promise<ScreenPreviewResult> {
+    return this.createScreenPreviewResult(
+      await this.requireStoredFileByContentToken(contentToken),
+    );
+  }
+
+  async imageTileByContentToken(
+    contentToken: string,
+    region: ImageTileRegion,
+  ): Promise<DownloadResult> {
+    return this.createImageTileResult(
+      await this.requireStoredFileByContentToken(contentToken),
+      region,
+    );
+  }
+
   async downloadThumbnail(id: bigint): Promise<DownloadResult> {
     const file = await this.repository.findStoredById(id);
 
@@ -424,7 +460,8 @@ export class FileService {
   async downloadPrivateContent(
     token: string,
     mode: PrivateContentMode,
-  ): Promise<DownloadResult> {
+    region?: ImageTileRegion,
+  ): Promise<DownloadResult | ScreenPreviewResult> {
     if (!/^[A-Za-z0-9_-]{22,64}$/.test(token)) {
       throw new AppError(404, "PRIVATE_CONTENT_NOT_FOUND", "链接不存在");
     }
@@ -433,9 +470,13 @@ export class FileService {
     if (!file) {
       throw new AppError(404, "PRIVATE_CONTENT_NOT_FOUND", "链接不存在");
     }
-    return mode === "thumbnail"
-      ? this.createThumbnailDownloadResult(file)
-      : this.createFileDownloadResult(file);
+    if (mode === "thumbnail") return this.createThumbnailDownloadResult(file);
+    if (mode === "screen-preview") return this.createScreenPreviewResult(file);
+    if (mode === "image-tile") {
+      if (!region) throw new AppError(400, "INVALID_IMAGE_REGION", "缺少图块区域");
+      return this.createImageTileResult(file, region);
+    }
+    return this.createFileDownloadResult(file);
   }
 
   async copyFile(
@@ -537,9 +578,20 @@ export class FileService {
     return file;
   }
 
-  private async createFileDownloadResult(
-    file: Awaited<ReturnType<FileRepository["findStoredById"]>> & {},
-  ): Promise<DownloadResult> {
+  private async requireStoredFileByPrivateContentToken(token: string) {
+    if (!/^[A-Za-z0-9_-]{22,64}$/.test(token)) {
+      throw new AppError(404, "PRIVATE_CONTENT_NOT_FOUND", "链接不存在");
+    }
+    const file = await this.repository.findStoredByPrivateContentToken(token);
+    if (!file || file.type !== "file") {
+      throw new AppError(404, "PRIVATE_CONTENT_NOT_FOUND", "链接不存在");
+    }
+    return file;
+  }
+
+  private async getCachedOriginalPath(
+    file: StoredFileRecord,
+  ): Promise<string | null> {
     if (file.type !== "file" || !file.telegram) {
       throw new AppError(400, "NOT_A_FILE", "指定资源不是文件");
     }
@@ -551,10 +603,113 @@ export class FileService {
         `文件超过下载大小限制（${formatFileSize(this.maxDownloadSize)}）`,
       );
     }
+    if (!this.fileCache) return null;
+    const telegram = file.telegram;
+    return this.fileCache.getOriginalPath(
+      getTelegramCacheKey(file),
+      () => this.telegram.downloadFile(telegram.telegramFileId),
+      this.maxDownloadSize,
+    );
+  }
+
+  private async createScreenPreviewResult(
+    file: StoredFileRecord,
+  ): Promise<ScreenPreviewResult> {
+    if (!isImageFile(file)) {
+      throw new AppError(415, "FILE_NOT_PREVIEWABLE", "该文件不支持图片预览");
+    }
+    if (!this.fileCache) throw new Error("文件缓存未初始化");
+    const originalPath = await this.getCachedOriginalPath(file);
+    if (!originalPath) throw new Error("文件缓存未初始化");
+    const cacheKey = getTelegramCacheKey(file);
+    const metadata = await sharp(originalPath).metadata();
+    if (!metadata.width || !metadata.height) {
+      throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+    }
+    const swapDimensions = metadata.orientation !== undefined &&
+      metadata.orientation >= 5 && metadata.orientation <= 8;
+    const originalWidth = swapDimensions ? metadata.height : metadata.width;
+    const originalHeight = swapDimensions ? metadata.width : metadata.height;
+    const previewPath = await this.fileCache.getDerivedPath(
+      cacheKey,
+      "screen-preview-v1.webp",
+      async destination => {
+        await sharp(originalPath)
+          .rotate()
+          .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
+          .webp({ quality: 82 })
+          .toFile(destination);
+      },
+    );
+    const previewStat = await stat(previewPath);
     return {
-      stream: await this.telegram.downloadFile(
-        file.telegram.telegramFileId,
-      ),
+      stream: createReadStream(previewPath),
+      filename: `${file.name}.webp`,
+      mimeType: "image/webp",
+      size: BigInt(previewStat.size),
+      originalWidth,
+      originalHeight,
+    };
+  }
+
+  private async createImageTileResult(
+    file: StoredFileRecord,
+    region: ImageTileRegion,
+  ): Promise<DownloadResult> {
+    if (!isImageFile(file)) {
+      throw new AppError(415, "FILE_NOT_PREVIEWABLE", "该文件不支持图片预览");
+    }
+    const originalPath = await this.getCachedOriginalPath(file);
+    if (!originalPath) throw new Error("文件缓存未初始化");
+    const metadata = await sharp(originalPath).metadata();
+    if (!metadata.width || !metadata.height) {
+      throw new AppError(415, "IMAGE_DIMENSIONS_UNAVAILABLE", "无法读取图片尺寸");
+    }
+    const swapDimensions = metadata.orientation !== undefined &&
+      metadata.orientation >= 5 && metadata.orientation <= 8;
+    const imageWidth = swapDimensions ? metadata.height : metadata.width;
+    const imageHeight = swapDimensions ? metadata.width : metadata.height;
+    if (
+      region.left + region.width > imageWidth ||
+      region.top + region.height > imageHeight
+    ) {
+      throw new AppError(400, "INVALID_IMAGE_REGION", "图块区域超出图片范围");
+    }
+    const tile = await sharp(originalPath)
+      .rotate()
+      .extract({
+        left: region.left,
+        top: region.top,
+        width: region.width,
+        height: region.height,
+      })
+      .resize({
+        width: region.size,
+        height: region.size,
+        fit: "inside",
+        withoutEnlargement: true,
+      })
+      .webp({ quality: 90 })
+      .toBuffer();
+    return {
+      stream: Readable.from([tile]),
+      filename: `${file.name}.tile.webp`,
+      mimeType: "image/webp",
+      size: BigInt(tile.byteLength),
+    };
+  }
+
+  private async createFileDownloadResult(
+    file: StoredFileRecord,
+  ): Promise<DownloadResult> {
+    if (file.type !== "file" || !file.telegram) {
+      throw new AppError(400, "NOT_A_FILE", "指定资源不是文件");
+    }
+    const originalPath = await this.getCachedOriginalPath(file);
+    return {
+      stream: originalPath
+        ? createReadStream(originalPath)
+        : await this.telegram.downloadFile(file.telegram.telegramFileId),
       filename: file.name,
       mimeType: file.mimeType ?? "application/octet-stream",
       size: file.size,
@@ -574,13 +729,31 @@ export class FileService {
         "该文件没有可用的缩略图",
       );
     }
+    const thumbnailFileId = file.telegram.thumbnailFileId;
+    if (!this.fileCache) {
+      return {
+        stream: await this.telegram.downloadFile(thumbnailFileId),
+        filename: `${file.name}.thumbnail.jpg`,
+        mimeType: "image/jpeg",
+        size: file.telegram.thumbnailFileSize ?? 0n,
+      };
+    }
+    const thumbnailPath = await this.fileCache.getDerivedPath(
+      `telegram-thumbnail:${file.telegram.thumbnailFileUniqueId ?? thumbnailFileId}`,
+      "thumbnail-v1.jpg",
+      async destination => {
+        await pipeline(
+          await this.telegram.downloadFile(thumbnailFileId),
+          createWriteStream(destination, { flags: "wx", mode: 0o600 }),
+        );
+      },
+    );
+    const thumbnailStat = await stat(thumbnailPath);
     return {
-      stream: await this.telegram.downloadFile(
-        file.telegram.thumbnailFileId,
-      ),
+      stream: createReadStream(thumbnailPath),
       filename: `${file.name}.thumbnail.jpg`,
       mimeType: "image/jpeg",
-      size: file.telegram.thumbnailFileSize ?? 0n,
+      size: BigInt(thumbnailStat.size),
     };
   }
 
@@ -735,6 +908,19 @@ export class FileService {
 
     await this.repository.softDeleteById(file.id);
   }
+}
+
+function getTelegramCacheKey(file: StoredFileRecord): string {
+  const telegram = file.telegram!;
+  return telegram.telegramFileUniqueId
+    ? `unique:${telegram.telegramFileUniqueId}`
+    : `message:${telegram.telegramChatId}:${telegram.telegramMessageId}`;
+}
+
+function isImageFile(file: StoredFileRecord): boolean {
+  if (file.mimeType?.toLowerCase().startsWith("image/")) return true;
+  return ["jpg", "jpeg", "png", "gif", "webp", "svg", "avif", "bmp"]
+    .includes(file.extension?.toLowerCase() ?? "");
 }
 
 function formatFileSize(bytes: number): string {

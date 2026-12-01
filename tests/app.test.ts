@@ -258,9 +258,9 @@ describe("HTTP 应用", () => {
     );
     expect(page.body).toContain('property="og:title"');
     expect(page.body).toContain('type="application/ld+json"');
-    expect(page.body).toContain('href="https://kuraa.cc"');
+    expect(page.body).not.toContain('title="访问 kuraa.cc 博客"');
     expect(page.body).toContain(
-      'href="https://github.com/AndySkaura/mifun-storage"',
+      'href="https://github.com/L458120801/mifun-storage"',
     );
     expect(page.body).not.toContain("__SEO_");
     expect(page.body).toContain("emitActivityParticles");

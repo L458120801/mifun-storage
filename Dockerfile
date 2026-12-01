@@ -48,7 +48,7 @@ COPY --from=build --chown=node:node /app/web ./web
 COPY --chown=node:node package.json ./
 COPY --chown=node:node prisma ./prisma
 
-RUN mkdir -p /app/data && chown node:node /app/data
+RUN mkdir -p /app/data /app/cache && chown node:node /app/data /app/cache
 
 USER node
 

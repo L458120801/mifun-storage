@@ -6,9 +6,17 @@ import { FileService } from "./modules/file/file.service.js";
 import { createTelegramBot } from "./modules/telegram/telegram.client.js";
 import { TelegramService } from "./modules/telegram/telegram.service.js";
 import { StatisticsService } from "./modules/statistics/statistics.service.js";
+import { FileCache } from "./modules/file/file-cache.js";
+import { resolve } from "node:path";
 
 // 组合基础设施并启动 HTTP 服务。
 const config = loadConfig();
+const fileCache = new FileCache(
+  resolve(process.cwd(), "cache"),
+  config.FILE_CACHE_TTL_HOURS * 60 * 60 * 1000,
+  config.FILE_CACHE_MAX_SIZE_MIB * 1024 * 1024,
+);
+await fileCache.initialize();
 const prisma = await createPrismaClient(config.DATABASE_URL);
 const bot = createTelegramBot(config.TELEGRAM_BOT_TOKEN);
 const telegram = new TelegramService(
@@ -23,6 +31,7 @@ const service = new FileService(
   (error) => {
     console.error("软删除复制回滚记录失败", error);
   },
+  fileCache,
 );
 const statisticsService = config.ABOUT_ENABLED
   ? new StatisticsService(prisma)
@@ -41,6 +50,7 @@ const app = await buildApp({
 const shutdown = async (signal: string): Promise<void> => {
   app.log.info({ signal }, "正在关闭服务");
   await app.close();
+  fileCache.close();
   await prisma.$disconnect();
   process.exit(0);
 };
@@ -53,6 +63,7 @@ try {
   await app.listen({ host: config.HOST, port: config.PORT });
 } catch (error) {
   app.log.error(error);
+  fileCache.close();
   await prisma.$disconnect();
   process.exit(1);
 }

@@ -74,6 +74,14 @@ export interface TelegramThumbnail {
   fileSize: bigint | null;
 }
 
+export interface ImageTileRegion {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  size: number;
+}
+
 export interface TelegramUploadResult {
   chatId: bigint;
   messageId: bigint;
