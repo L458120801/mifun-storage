@@ -175,10 +175,11 @@ describe("压缩预览进度", () => {
     const preview = createPreviewContext({ ok: false }, {}, true);
     runInContext("document.getElementById('image-preview-track')", preview.context);
     const track = preview.elements.get("image-preview-track")!;
-    track.children = ["previous", "current", "next"].map(direction => ({
+    const pages = ["previous", "current", "next"].map(direction => ({
       dataset: { direction, fileId: "" },
       querySelector: () => preview.image,
     }));
+    track.children = pages;
     const mockFindAdjacentPreviewImage = vi.fn(() => adjacentPromise);
     const mockStartMobilePreviewNeighborLoad = vi.fn();
     const mockSettleMobilePreviewTrack = vi.fn(async () => {});
@@ -205,7 +206,7 @@ describe("压缩预览进度", () => {
 
     expect(mockStartMobilePreviewNeighborLoad).not.toHaveBeenCalled();
     expect(mockSettleMobilePreviewTrack).not.toHaveBeenCalled();
-    expect(track.children[2]!.dataset.fileId).toBe("");
+    expect(pages[2]!.dataset.fileId).toBe("");
     expect(runInContext("mobilePreviewPageAnimating", preview.context)).toBe(false);
   });
 
