@@ -69,7 +69,7 @@ export class FileCache {
     } finally {
       if (this.sourceJobs.get(cacheKey) === job) this.sourceJobs.delete(cacheKey);
     }
-    await this.cleanup(cacheKey);
+    await this.cleanup(entryDirectory);
     return originalPath;
   }
 
@@ -77,14 +77,18 @@ export class FileCache {
     key: string,
     name: string,
     generate: (destination: string) => Promise<void>,
+    { permanent = false }: { permanent?: boolean } = {},
   ): Promise<string> {
     const cacheKey = createHash("sha256").update(key).digest("hex");
-    const entryDirectory = join(this.directory, cacheKey);
+    const bucket = permanent ? join(this.directory, "thumbnails") : this.directory;
+    const entryDirectory = join(bucket, cacheKey);
     const destination = join(entryDirectory, name);
-    if (!(await this.isFresh(entryDirectory))) {
+    const fresh = await this.isFresh(entryDirectory, permanent);
+    if (!fresh) {
+      if (permanent) await mkdir(bucket, { recursive: true, mode: 0o700 });
       await mkdir(entryDirectory, { recursive: true, mode: 0o700 });
     }
-    await this.touch(entryDirectory);
+    if (!permanent) await this.touch(entryDirectory);
     try {
       await stat(destination);
       return destination;
@@ -103,7 +107,7 @@ export class FileCache {
     } finally {
       if (this.derivedJobs.get(jobKey) === job) this.derivedJobs.delete(jobKey);
     }
-    await this.cleanup(cacheKey);
+    await this.cleanup(entryDirectory);
     return destination;
   }
 
@@ -174,11 +178,14 @@ export class FileCache {
     }
   }
 
-  private async isFresh(entryDirectory: string): Promise<boolean> {
+  private async isFresh(
+    entryDirectory: string,
+    permanent = false,
+  ): Promise<boolean> {
     try {
       const entry = await stat(entryDirectory);
       if (!entry.isDirectory()) return false;
-      if (this.ttlMs === 0 || Date.now() - entry.mtimeMs <= this.ttlMs) return true;
+      if (permanent || this.ttlMs === 0 || Date.now() - entry.mtimeMs <= this.ttlMs) return true;
       await rm(entryDirectory, { recursive: true, force: true });
       return false;
     } catch {
@@ -192,9 +199,9 @@ export class FileCache {
     await utimes(entryDirectory, now, now);
   }
 
-  private async cleanup(protectedKey?: string): Promise<void> {
+  private async cleanup(protectedEntryDirectory?: string): Promise<void> {
     const entries = await readdir(this.directory, { withFileTypes: true });
-    const cacheEntries: Array<{ name: string; lastUsed: number; size: number }> = [];
+    const directories: Array<{ name: string; path: string; permanent: boolean }> = [];
     const now = Date.now();
     for (const entry of entries) {
       const path = join(this.directory, entry.name);
@@ -208,25 +215,51 @@ export class FileCache {
         }
         continue;
       }
-      if (this.activeDerivedDirectories.has(entry.name)) continue;
-      const info = await stat(path);
-      if (this.ttlMs > 0 && now - info.mtimeMs > this.ttlMs) {
-        await rm(path, { recursive: true, force: true });
+      if (entry.name === "thumbnails") {
+        const thumbnails = await readdir(path, { withFileTypes: true });
+        for (const thumbnail of thumbnails) {
+          const thumbnailPath = join(path, thumbnail.name);
+          if (thumbnail.isDirectory()) {
+            directories.push({
+              name: thumbnail.name,
+              path: thumbnailPath,
+              permanent: true,
+            });
+            continue;
+          }
+          await rm(thumbnailPath, { recursive: true, force: true });
+        }
         continue;
       }
-      const files = await readdir(path, { withFileTypes: true });
+      directories.push({ name: entry.name, path, permanent: false });
+    }
+
+    const cacheEntries: Array<{ name: string; path: string; lastUsed: number; size: number }> = [];
+    for (const directory of directories) {
+      if (this.activeDerivedDirectories.has(directory.name)) continue;
+      const info = await stat(directory.path);
+      if (!directory.permanent && this.ttlMs > 0 && now - info.mtimeMs > this.ttlMs) {
+        await rm(directory.path, { recursive: true, force: true });
+        continue;
+      }
+      const files = await readdir(directory.path, { withFileTypes: true });
       const size = (await Promise.all(
-        files.filter(file => file.isFile()).map(file => stat(join(path, file.name))),
+        files.filter(file => file.isFile()).map(file => stat(join(directory.path, file.name))),
       )).reduce((sum, file) => sum + file.size, 0);
-      cacheEntries.push({ name: entry.name, lastUsed: info.mtimeMs, size });
+      cacheEntries.push({
+        name: directory.name,
+        path: directory.path,
+        lastUsed: info.mtimeMs,
+        size,
+      });
     }
 
     let totalBytes = cacheEntries.reduce((sum, entry) => sum + entry.size, 0);
     cacheEntries.sort((left, right) => left.lastUsed - right.lastUsed);
     for (const entry of cacheEntries) {
       if (totalBytes <= this.maxBytes) break;
-      if (entry.name === protectedKey) continue;
-      await rm(join(this.directory, entry.name), { recursive: true, force: true });
+      if (entry.path === protectedEntryDirectory) continue;
+      await rm(entry.path, { recursive: true, force: true });
       totalBytes -= entry.size;
     }
   }

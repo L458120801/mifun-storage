@@ -273,6 +273,16 @@
       overscroll-behavior: contain;
     }
 
+    #image-preview-track,
+    .image-preview-page {
+      display: contents;
+    }
+
+    #image-preview-previous-content,
+    #image-preview-next-content {
+      display: none;
+    }
+
     #image-preview-action-backdrop.is-visible {
       opacity: 1;
     }
@@ -1046,6 +1056,49 @@
         background: transparent;
       }
 
+      #image-preview-track {
+        position: absolute;
+        inset: 0 auto 0 0;
+        z-index: 1;
+        display: flex;
+        width: max-content;
+        gap: 16px;
+        will-change: transform;
+      }
+
+      #image-preview-loading,
+      #image-preview-error {
+        position: relative;
+        z-index: 2;
+        pointer-events: none;
+      }
+
+      .image-preview-page {
+        position: relative;
+        display: block;
+        flex: 0 0 100vw;
+        width: 100vw;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+      }
+
+      .image-preview-page > img {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        height: 100%;
+        max-width: none;
+        max-height: none;
+        object-fit: contain;
+      }
+
+      .image-preview-page > #image-preview-previous-content:not(.hidden),
+      .image-preview-page > #image-preview-next-content:not(.hidden) {
+        display: block;
+      }
+
       #image-preview-content {
         position: absolute;
         max-width: none;
@@ -1135,6 +1188,7 @@
       #sidebar-list li.bg-blue-600\/90,
       #tag-list button.bg-blue-600\/90 {
         border-color: rgba(96, 165, 250, 0.5);
+        background-color: rgba(37, 99, 235, 0.9);
       }
 
       #content-area {
@@ -1836,6 +1890,18 @@
         </div>
       </div>
       <div id="image-preview-stage" class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-4">
+        <div id="image-preview-track">
+          <div class="image-preview-page" data-direction="previous" data-file-id="">
+            <img id="image-preview-previous-content" class="hidden select-none" draggable="false" alt="" />
+          </div>
+          <div class="image-preview-page" data-direction="current" data-file-id="">
+            <img id="image-preview-content" class="hidden max-h-full max-w-full select-none object-contain"
+              draggable="false" alt="" />
+          </div>
+          <div class="image-preview-page" data-direction="next" data-file-id="">
+            <img id="image-preview-next-content" class="hidden select-none" draggable="false" alt="" />
+          </div>
+        </div>
         <button id="btn-image-preview-previous" type="button" title="上一张（←）" aria-label="上一张图片"
           class="image-preview-nav image-preview-nav-previous">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1852,8 +1918,6 @@
           <div class="text-sm font-medium text-white">图片预览失败</div>
           <div id="image-preview-error-message" class="mt-1 text-xs text-slate-400"></div>
         </div>
-        <img id="image-preview-content" class="hidden max-h-full max-w-full select-none object-contain"
-          draggable="false" alt="" />
         <button id="btn-image-preview-next" type="button" title="下一张（→）" aria-label="下一张图片"
           class="image-preview-nav image-preview-nav-next">
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -2106,7 +2170,7 @@
     const IMAGE_PREVIEW_DISMISS_DISTANCE = 0.15; // 下拉超过屏幕高度的 15% 即关闭。
     const IMAGE_PREVIEW_DISMISS_VELOCITY = 1200; // 下拉速度阈值，单位为 CSS 像素/秒。
     const MOBILE_PREVIEW_GESTURE_SLOP = 8;
-    const MOBILE_PREVIEW_SWIPE_DISTANCE = 50;
+    const MOBILE_PREVIEW_SWIPE_DISTANCE_RATIO = 0.3;
     const MOBILE_PREVIEW_SWIPE_VELOCITY = 500;
     const MOBILE_PREVIEW_PAGE_GAP = 16;
     const MOBILE_PREVIEW_FLING_DAMPING = 5.5; // 惯性指数阻尼，数值越大停止越快。
@@ -2220,13 +2284,11 @@
     let mobilePreviewAnimationFrame = 0;
     let mobilePreviewTransformAnimation = null;
     let mobilePreviewTransformAnimating = false;
-    let mobilePreviewPageEnterOffset = 0;
     let mobilePreviewPageAnimating = false;
-    let previewScreenObjectUrl = null;
-    let previewScreenFileId = null;
-    let previewScreenReadyFileId = null;
-    let previewScreenPromise = null;
-    let previewScreenRequestId = 0;
+    let mobilePreviewPageAnimation = null;
+    let previewScreenRequestSequence = 0;
+    let previewScreenLoads = new Map();
+    let previewScreenProgressFileId = null;
     let previewScreenProgressHideTimer = null;
     let previewImageDimensions = null;
     let previewImageBaseRect = null;
@@ -2333,7 +2395,13 @@
     }
 
     function canEditCurrentTags() {
-      return canWriteCurrentStorage();
+      const location = storageLocations.find(
+        item => item.id === currentStorageLocationId
+      );
+      if (!location) return false;
+      if (location.hasPassword && !adminToken && !storageAccessTokens[location.id]) return false;
+      if (!adminRequired || adminToken) return true;
+      return location.anonymousAccess !== 'hidden';
     }
 
     async function init() {
@@ -2557,20 +2625,15 @@
         if (!button) return;
         void toggleSelectedTag(event, button.dataset.previewTag, button.dataset.fileId);
       });
-      document.getElementById('image-preview-content').addEventListener(
-        'load',
-        handleImagePreviewLoaded
-      );
-      document.getElementById('image-preview-content').addEventListener(
-        'error',
-        handleImagePreviewError
-      );
-      const imagePreviewContent = document.getElementById('image-preview-content');
-      imagePreviewContent.addEventListener('wheel', handleImagePreviewWheel, { passive: false });
-      imagePreviewContent.addEventListener('pointerdown', handleImagePreviewPointerDown);
-      imagePreviewContent.addEventListener('pointermove', handleImagePreviewPointerMove);
-      imagePreviewContent.addEventListener('pointerup', handleImagePreviewPointerEnd);
-      imagePreviewContent.addEventListener('pointercancel', handleImagePreviewPointerEnd);
+      document.querySelectorAll('#image-preview-track img').forEach(image => {
+        image.addEventListener('load', handleImagePreviewLoaded);
+        image.addEventListener('error', handleImagePreviewError);
+        image.addEventListener('wheel', handleImagePreviewWheel, { passive: false });
+        image.addEventListener('pointerdown', handleImagePreviewPointerDown);
+        image.addEventListener('pointermove', handleImagePreviewPointerMove);
+        image.addEventListener('pointerup', handleImagePreviewPointerEnd);
+        image.addEventListener('pointercancel', handleImagePreviewPointerEnd);
+      });
       const imagePreviewStage = document.getElementById('image-preview-stage');
       imagePreviewStage.addEventListener('pointerdown', handleMobileImagePreviewPointerDown);
       imagePreviewStage.addEventListener('pointermove', handleMobileImagePreviewPointerMove);
@@ -5037,7 +5100,7 @@
           <button
             type="button"
             onclick="toggleSelectedTag(event, '${escapeHtml(tag.slug)}')"
-            title="${escapeHtml(tag.name)}${needsLogin ? '（需要管理员登录）' : ''}"
+            title="${escapeHtml(tag.name)}${needsLogin ? '（需要先解锁或管理员登录）' : ''}"
             aria-label="${escapeHtml(tag.name)}${selected ? '，已添加' : ''}"
             class="context-tag-button relative rounded-full ring-offset-2 ring-offset-slate-900 transition hover:scale-110 ${selected ? 'ring-2 ring-white shadow-md' : ''}"
             style="background-color:${safeTagColor(tag.color)}"
@@ -5051,7 +5114,16 @@
     async function toggleSelectedTag(event, slug, fileId = selectedFileId) {
       event.stopPropagation();
       if (!canEditCurrentTags()) {
-        showToast('该存储位置的匿名权限为只读，不能修改标签', 'info');
+        const location = storageLocations.find(
+          item => item.id === currentStorageLocationId
+        );
+        if (location?.hasPassword && !adminToken) {
+          if (await ensureStorageUnlocked(location.id)) {
+            return toggleSelectedTag(event, slug, fileId);
+          }
+          return;
+        }
+        showToast('当前存储位置不可修改标签', 'info');
         if (adminRequired) openAdminDialog();
         return;
       }
@@ -5394,12 +5466,98 @@
       return currentIndex < 0 ? null : images[currentIndex + direction] || null;
     }
 
+    function mobilePreviewPage(direction) {
+      return [...document.getElementById('image-preview-track').children]
+        .find(page => page.dataset.direction === direction);
+    }
+
+    function fillMobilePreviewPage(page, file) {
+      const image = page.querySelector('img');
+      const requestId = ++previewScreenRequestSequence;
+      page.dataset.fileId = file?.id || '';
+      image.dataset.fileId = file?.id || '';
+      image.dataset.previewRequestId = String(requestId);
+      image.dataset.previewStage = 'loading';
+      image.classList.add('hidden');
+      if (image.dataset.previewObjectUrl) {
+        URL.revokeObjectURL(image.dataset.previewObjectUrl);
+        delete image.dataset.previewObjectUrl;
+      }
+      delete image.dataset.previewWidth;
+      delete image.dataset.previewHeight;
+      image.removeAttribute('src');
+      image.style.left = '';
+      image.style.top = '';
+      image.style.width = '';
+      image.style.height = '';
+      image.style.transform = '';
+      image.style.transformOrigin = '';
+      image.style.opacity = '';
+      image.classList.remove('is-zoomed', 'is-dragging');
+    }
+
+    function updateMobilePreviewPageRoles() {
+      [...document.getElementById('image-preview-track').children].forEach((page, index) => {
+        const direction = ['previous', 'current', 'next'][index];
+        page.id = `image-preview-page-${direction}`;
+        page.dataset.direction = direction;
+        page.querySelector('img').id = direction === 'current'
+          ? 'image-preview-content'
+          : `image-preview-${direction}-content`;
+      });
+    }
+
+    function setMobilePreviewTrackPosition(offset = 0) {
+      const stageWidth = document.getElementById('image-preview-stage').clientWidth;
+      document.getElementById('image-preview-track').style.transform =
+        `translate3d(${-stageWidth - MOBILE_PREVIEW_PAGE_GAP + offset}px, 0, 0)`;
+    }
+
+    function setMobilePreviewTrackPages(file) {
+      const pages = [...document.getElementById('image-preview-track').children];
+      updateMobilePreviewPageRoles();
+      pages[1].dataset.fileId = file.id;
+      pages[1].querySelector('img').dataset.fileId = file.id;
+      fillMobilePreviewPage(pages[0], adjacentPreviewImage(previewImages(), file, -1));
+      fillMobilePreviewPage(pages[2], adjacentPreviewImage(previewImages(), file, 1));
+      setMobilePreviewTrackPosition();
+    }
+
+    function startMobilePreviewNeighborLoad(direction, resolvedFile = null) {
+      const page = mobilePreviewPage(direction);
+      const file = resolvedFile || files.find(item => item.id === page?.dataset.fileId);
+      if (!file) return;
+      const image = page.querySelector('img');
+      if (image.dataset.previewStage === 'screen-preview') return;
+      void loadScreenPreview(file, true, image, true);
+    }
+
+    function rotateMobilePreviewTrack(direction) {
+      const track = document.getElementById('image-preview-track');
+      if (direction > 0) track.append(track.firstElementChild);
+      if (direction < 0) track.insertBefore(track.lastElementChild, track.firstElementChild);
+      updateMobilePreviewPageRoles();
+      setMobilePreviewTrackPosition();
+    }
+
     function renderImagePreviewTransform() {
       const image = document.getElementById('image-preview-content');
       if (mobileViewQuery.matches && previewImageBaseRect) {
         image.style.transformOrigin = 'top left';
         const swipeOffsetX = mobilePreviewGesture?.state === 'swipe' ? previewSwipeOffsetX : 0;
-        image.style.transform = `translate3d(${previewPanX + swipeOffsetX}px, ${previewPanY}px, 0) scale(${previewZoomScale})`;
+        const direction = swipeOffsetX < 0 ? 'next' : 'previous';
+        const hasNeighbor = Boolean(mobilePreviewPage(direction)?.dataset.fileId);
+        const stageWidth = document.getElementById('image-preview-stage').clientWidth;
+        const maximumTrackOffset = stageWidth + MOBILE_PREVIEW_PAGE_GAP;
+        const distanceAfterCurrentPage = Math.max(0, Math.abs(swipeOffsetX) - maximumTrackOffset);
+        const trackOffset = hasNeighbor
+          ? Math.sign(swipeOffsetX) * (
+            Math.min(Math.abs(swipeOffsetX), maximumTrackOffset) +
+            Math.min(distanceAfterCurrentPage * 0.35, stageWidth * 0.25)
+          )
+          : Math.sign(swipeOffsetX) * Math.min(Math.abs(swipeOffsetX) * 0.35, stageWidth * 0.25);
+        setMobilePreviewTrackPosition(trackOffset);
+        image.style.transform = `translate3d(${previewPanX}px, ${previewPanY}px, 0) scale(${previewZoomScale})`;
         image.classList.toggle('is-zoomed', previewZoomScale > IMAGE_PREVIEW_ZOOM_MIN);
         image.classList.toggle('is-dragging', mobilePreviewGesture?.state === 'pan');
         return;
@@ -5431,7 +5589,7 @@
         return;
       }
       const image = document.getElementById('image-preview-content');
-      const stage = image.parentElement;
+      const stage = document.getElementById('image-preview-stage');
       const stageStyle = getComputedStyle(stage);
       const stageWidth = stage.clientWidth -
         parseFloat(stageStyle.paddingLeft) - parseFloat(stageStyle.paddingRight);
@@ -5586,6 +5744,9 @@
     }
 
     function resetImagePreviewResources() {
+      if (mobilePreviewPageAnimation) mobilePreviewPageAnimation.cancel();
+      mobilePreviewPageAnimation = null;
+      mobilePreviewPageAnimating = false;
       if (mobilePreviewTransformAnimation) mobilePreviewTransformAnimation.cancel();
       mobilePreviewTransformAnimation = null;
       mobilePreviewTransformAnimating = false;
@@ -5595,12 +5756,18 @@
       mobilePreviewGesture = null;
       mobilePreviewPointers.clear();
       mobilePreviewLastTap = null;
-      if (previewScreenObjectUrl) URL.revokeObjectURL(previewScreenObjectUrl);
-      previewScreenRequestId++;
-      previewScreenPromise = null;
-      previewScreenFileId = null;
-      previewScreenReadyFileId = null;
-      previewScreenObjectUrl = null;
+      [...document.getElementById('image-preview-track').children].forEach(page => {
+        const image = page.querySelector('img');
+        if (image.dataset.previewObjectUrl) URL.revokeObjectURL(image.dataset.previewObjectUrl);
+        delete image.dataset.previewObjectUrl;
+        image.removeAttribute('src');
+        image.dataset.fileId = '';
+        image.dataset.previewStage = 'loading';
+        image.dataset.previewRequestId = String(++previewScreenRequestSequence);
+        page.dataset.fileId = '';
+      });
+      previewScreenLoads.clear();
+      previewScreenProgressFileId = null;
       previewImageDimensions = null;
       previewImageBaseRect = null;
       previewLongImageScrollY = 0;
@@ -5616,19 +5783,34 @@
     async function openImagePreview(file, {
       focusCloseButton = true,
       sourceElement = null,
-      showThumbnail = true
+      showThumbnail = true,
+      preservePage = false
     } = {}) {
-      if (file.hasThumbnail) await ensurePrivateContentLinks([file]);
-      const fileChanged = previewFileId !== file.id;
-      if (fileChanged) mobilePreviewPageAnimating = false;
-      if (fileChanged) resetImagePreviewResources();
       if (focusCloseButton) {
         previewNavigationRequestId++;
         previewNavigationPending = false;
       }
+      if (file.hasThumbnail) await ensurePrivateContentLinks([file]);
+      const fileChanged = previewFileId !== file.id;
+      if (fileChanged && !preservePage) mobilePreviewPageAnimating = false;
+      if (fileChanged && !preservePage) resetImagePreviewResources();
       previewFileId = file.id;
       previewFile = file;
       previewTouchStart = null;
+      const image = document.getElementById('image-preview-content');
+      if (preservePage) {
+        const width = Number(image.dataset.previewWidth) || image.naturalWidth;
+        const height = Number(image.dataset.previewHeight) || image.naturalHeight;
+        previewImageDimensions = width && height ? { width, height } : null;
+        previewImageBaseRect = null;
+        if (previewScreenProgressFileId !== file.id) {
+          if (previewScreenProgressHideTimer) clearTimeout(previewScreenProgressHideTimer);
+          previewScreenProgressHideTimer = null;
+          setScreenPreviewProgress(0);
+          document.getElementById('image-preview-screen-progress').classList.add('invisible');
+          previewScreenProgressFileId = null;
+        }
+      }
       resetImagePreviewTransform();
       if (fileChanged) previewNavigationExhausted.clear();
       previewClosing = false;
@@ -5639,25 +5821,28 @@
         : null;
       previewHeroPending = Boolean(focusCloseButton && previewSourceRect);
       const dialog = document.getElementById('image-preview-dialog');
-      const image = document.getElementById('image-preview-content');
       if (mobileViewQuery.matches) {
         setMobilePreviewBackdrop(1);
         setMobilePreviewToolbarVisible(true);
       }
       document.getElementById('image-preview-title').innerText = file.name;
-      document.getElementById('image-preview-loading').classList.remove('hidden');
       document.getElementById('image-preview-error').classList.add('hidden');
-      image.classList.add('hidden');
-      image.style.opacity = '';
-      image.removeAttribute('src');
       image.alt = file.name;
       image.dataset.fileId = file.id;
-      if (showThumbnail && file.hasThumbnail) {
-        const previewUrl = isHiddenFile(file)
-          ? await privateContentObjectUrl(file, 'thumbnail')
-          : publicContentUrl(file, 'thumbnail');
-        if (previewFileId !== file.id) return;
-        image.src = previewUrl;
+      if (!preservePage) {
+        document.getElementById('image-preview-loading').classList.remove('hidden');
+        image.classList.add('hidden');
+        image.style.opacity = '';
+        image.removeAttribute('src');
+        image.dataset.previewStage = 'loading';
+        image.dataset.previewRequestId = String(++previewScreenRequestSequence);
+      }
+      if (preservePage) {
+        document.getElementById('image-preview-loading').classList.toggle(
+          'hidden',
+          !image.classList.contains('hidden')
+        );
+        if (previewImageDimensions) updateMobilePreviewFit();
       }
       dialog.classList.remove('hidden');
       dialog.classList.add('flex');
@@ -5673,8 +5858,10 @@
       } else {
         backdrop.classList.add('hidden');
       }
+      if (mobileViewQuery.matches && !preservePage) setMobilePreviewTrackPages(file);
+      if (mobileViewQuery.matches) setMobilePreviewTrackPosition();
       updateImagePreviewControls();
-      void loadScreenPreview(file);
+      void loadScreenPreview(file, showThumbnail, image, true);
       if (focusCloseButton && !mobileViewQuery.matches) {
         requestAnimationFrame(() =>
           document.getElementById('btn-image-preview-close').focus()
@@ -5684,6 +5871,7 @@
 
     function closeImagePreview(fromHistory = false) {
       if (!previewFileId || previewClosing) return;
+      previewNavigationRequestId++;
       if (mobileViewQuery.matches && previewHistoryActive && !fromHistory) {
         history.back();
         return;
@@ -5859,27 +6047,67 @@
       check.classList.toggle('hidden', !completed);
     }
 
-    async function loadScreenPreview(file) {
-      if (previewScreenFileId === file.id && previewScreenReadyFileId === file.id) {
+    async function loadScreenPreview(
+      file,
+      showThumbnail = true,
+      targetImage = document.getElementById('image-preview-content'),
+      showProgress = targetImage.id === 'image-preview-content'
+    ) {
+      if (targetImage.dataset.fileId === file.id && targetImage.dataset.previewStage === 'screen-preview') {
         return true;
       }
-      if (previewScreenFileId === file.id && previewScreenPromise) return previewScreenPromise;
-      const requestId = ++previewScreenRequestId;
-      previewScreenFileId = file.id;
-      previewScreenReadyFileId = null;
-      previewScreenPromise = (async () => {
+      const existingLoad = previewScreenLoads.get(file.id);
+      if (existingLoad) {
+        if (
+          existingLoad.targetImage === targetImage &&
+          existingLoad.requestId === targetImage.dataset.previewRequestId &&
+          targetImage.dataset.fileId === file.id
+        ) return existingLoad.promise;
+        await existingLoad.promise;
+        return loadScreenPreview(file, showThumbnail, targetImage, showProgress);
+      }
+      const requestId = ++previewScreenRequestSequence;
+      targetImage.dataset.fileId = file.id;
+      targetImage.dataset.previewRequestId = String(requestId);
+      const load = { targetImage, requestId: String(requestId), promise: null };
+      const isCurrentRequest = () =>
+        targetImage.dataset.fileId === file.id &&
+        targetImage.dataset.previewRequestId === String(requestId) &&
+        (targetImage.id !== 'image-preview-content' || previewFileId === file.id);
+      const isActivePage = () =>
+        targetImage.id === 'image-preview-content' && previewFileId === file.id;
+      const promise = (async () => {
         try {
           const cachedResponse = await fetchContentResponse(file, 'screen-preview', {
             cache: 'only-if-cached',
             mode: 'same-origin'
           }).catch(() => null);
-          if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
+          if (!isCurrentRequest()) return false;
           const fromCache = cachedResponse?.ok === true;
-          if (!fromCache) setScreenPreviewProgress(0);
+          if (!fromCache && showThumbnail && file.hasThumbnail && targetImage.dataset.previewStage !== 'thumbnail') {
+            const thumbnailUrl = isHiddenFile(file)
+              ? await privateContentObjectUrl(file, 'thumbnail').catch(() => '')
+              : publicContentUrl(file, 'thumbnail');
+            if (!isCurrentRequest()) return false;
+            if (thumbnailUrl) {
+              targetImage.dataset.previewStage = 'thumbnail';
+              targetImage.src = thumbnailUrl;
+              const thumbnailReady = await targetImage.decode().then(() => true, () => false);
+              if (!isCurrentRequest()) return false;
+              if (thumbnailReady) {
+                targetImage.classList.remove('hidden');
+                if (isActivePage()) document.getElementById('image-preview-loading').classList.add('hidden');
+              }
+            }
+          }
+          if (!fromCache && showProgress) {
+            previewScreenProgressFileId = file.id;
+            setScreenPreviewProgress(0);
+          }
           const response = fromCache
             ? cachedResponse
             : await requireContentResponse(file, 'screen-preview');
-          if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
+          if (!isCurrentRequest()) return false;
           const originalWidth = Number(response.headers.get('x-image-width'));
           const originalHeight = Number(response.headers.get('x-image-height'));
           let previewBlob;
@@ -5895,7 +6123,7 @@
               if (done) break;
               chunks.push(value);
               receivedBytes += value.byteLength;
-              if (requestId === previewScreenRequestId && previewFileId === file.id) {
+              if (isCurrentRequest() && showProgress && previewScreenProgressFileId === file.id) {
                 setScreenPreviewProgress(
                   Math.min(99, Math.floor(receivedBytes / contentLength * 100))
                 );
@@ -5904,52 +6132,66 @@
             previewBlob = new Blob(chunks, { type: 'image/webp' });
           }
           const objectUrl = URL.createObjectURL(previewBlob);
-          if (requestId !== previewScreenRequestId || previewFileId !== file.id) {
+          const decodedPreview = new Image();
+          decodedPreview.src = objectUrl;
+          await decodedPreview.decode().catch(error => {
+            URL.revokeObjectURL(objectUrl);
+            throw error;
+          });
+          if (!isCurrentRequest()) {
             URL.revokeObjectURL(objectUrl);
             return false;
           }
-          if (previewScreenObjectUrl) URL.revokeObjectURL(previewScreenObjectUrl);
-          previewScreenObjectUrl = objectUrl;
-          previewImageDimensions = { width: originalWidth, height: originalHeight };
-          const image = document.getElementById('image-preview-content');
-          image.dataset.fileId = file.id;
-          image.src = objectUrl;
-          await image.decode();
-          if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
-          if (mobileViewQuery.matches) {
-            updateMobilePreviewFit();
-            if (!previewImageBaseRect) throw new Error('图片预览布局未就绪');
+          if (targetImage.dataset.previewObjectUrl) {
+            URL.revokeObjectURL(targetImage.dataset.previewObjectUrl);
           }
-          previewScreenReadyFileId = file.id;
-          if (!fromCache) {
+          targetImage.dataset.previewObjectUrl = objectUrl;
+          targetImage.dataset.previewWidth = String(originalWidth);
+          targetImage.dataset.previewHeight = String(originalHeight);
+          targetImage.dataset.previewStage = 'screen-preview';
+          targetImage.src = objectUrl;
+          targetImage.classList.remove('hidden');
+          if (isActivePage()) {
+            previewImageDimensions = { width: originalWidth, height: originalHeight };
+            document.getElementById('image-preview-loading').classList.add('hidden');
+            if (mobileViewQuery.matches) {
+              updateMobilePreviewFit();
+              if (!previewImageBaseRect) throw new Error('图片预览布局未就绪');
+            }
+          }
+          if (!fromCache && showProgress && previewScreenProgressFileId === file.id) {
             setScreenPreviewProgress(100, true);
+            if (previewScreenProgressHideTimer) clearTimeout(previewScreenProgressHideTimer);
             previewScreenProgressHideTimer = setTimeout(() => {
-              if (previewScreenReadyFileId !== file.id) return;
+              if (previewScreenProgressFileId !== file.id) return;
               document.getElementById('image-preview-screen-progress').classList.add('invisible');
               previewScreenProgressHideTimer = null;
+              previewScreenProgressFileId = null;
             }, 2000);
           }
           return true;
         } catch (error) {
-          if (requestId !== previewScreenRequestId || previewFileId !== file.id) return false;
-          document.getElementById('image-preview-screen-progress').classList.add('invisible');
-          document.getElementById('image-preview-loading').classList.add('hidden');
-          if (imagePreviewStillUnavailable(file)) {
-            document.getElementById('image-preview-error').classList.remove('hidden');
-            document.getElementById('image-preview-error-message').innerText =
-              `无法加载图片预览：${error.message}`;
+          if (!isCurrentRequest()) return false;
+          if (showProgress && previewScreenProgressFileId === file.id) {
+            document.getElementById('image-preview-screen-progress').classList.add('invisible');
+            previewScreenProgressFileId = null;
+          }
+          if (isActivePage()) {
+            document.getElementById('image-preview-loading').classList.add('hidden');
+            if (!file.hasThumbnail || targetImage.classList.contains('hidden')) {
+              document.getElementById('image-preview-error').classList.remove('hidden');
+              document.getElementById('image-preview-error-message').innerText =
+                `无法加载图片预览：${error.message}`;
+            }
           }
           return false;
         } finally {
-          if (requestId === previewScreenRequestId) previewScreenPromise = null;
+          if (previewScreenLoads.get(file.id) === load) previewScreenLoads.delete(file.id);
         }
       })();
-      return previewScreenPromise;
-    }
-
-    function imagePreviewStillUnavailable(file) {
-      const image = document.getElementById('image-preview-content');
-      return !file.hasThumbnail || image.classList.contains('hidden');
+      load.promise = promise;
+      previewScreenLoads.set(file.id, load);
+      return promise;
     }
 
     function updateMobilePreviewFit() {
@@ -5998,11 +6240,6 @@
         : 0;
     }
 
-    function imagePreviewStillUnavailable(file) {
-      const image = document.getElementById('image-preview-content');
-      return !file.hasThumbnail || image.classList.contains('hidden');
-    }
-
     async function loadMoreForImagePreview(direction) {
       const previousFileCount = files.length;
       if (searchQuery) {
@@ -6025,79 +6262,75 @@
       return files.length > previousFileCount;
     }
 
-    async function changePreviewImage(direction) {
-      if (!previewFileId || previewNavigationPending) return;
-      const step = direction < 0 ? -1 : 1;
+    async function findAdjacentPreviewImage(direction, requestId) {
+      if (requestId !== previewNavigationRequestId || previewClosing) return null;
       let images = previewImages();
       const currentFile = previewFile?.id === previewFileId
         ? previewFile
         : files.find(item => item.id === previewFileId);
-      if (!currentFile) return;
-
-      const startingFileId = previewFileId;
-      const requestId = ++previewNavigationRequestId;
+      if (!currentFile) return null;
       const originCenterPage = currentFile._directoryIndex === undefined
         ? null
         : Math.floor(currentFile._directoryIndex / PAGE_SIZE);
+      let navigationFailed = false;
+      if (originCenterPage !== null && !files.some(item => item.id === currentFile.id)) {
+        const restored = await loadDirectoryWindow(originCenterPage, { restore: true });
+        if (!restored) navigationFailed = true;
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== currentFile.id ||
+          previewClosing
+        ) return null;
+        images = previewImages();
+      }
+      let adjacent = adjacentPreviewImage(images, currentFile, direction);
+      while (
+        !navigationFailed &&
+        !adjacent &&
+        (previewDirectoryBoundaryAvailable(direction) || direction > 0 && hasMore)
+      ) {
+        const windowMoved = await loadMoreForImagePreview(direction);
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== currentFile.id ||
+          previewClosing
+        ) return null;
+        images = previewImages();
+        adjacent = adjacentPreviewImage(images, currentFile, direction);
+        if (!windowMoved) navigationFailed = true;
+      }
+      if (
+        originCenterPage !== null &&
+        currentDirectoryState().centerPage !== originCenterPage
+      ) {
+        await loadDirectoryWindow(originCenterPage, { restore: true });
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== currentFile.id ||
+          previewClosing
+        ) return null;
+      }
+      return adjacent;
+    }
+
+    async function changePreviewImage(direction) {
+      if (!previewFileId || previewNavigationPending) return;
+      const step = direction < 0 ? -1 : 1;
+      const startingFileId = previewFileId;
+      const requestId = ++previewNavigationRequestId;
       previewNavigationPending = true;
       updateImagePreviewControls();
       try {
-        let navigationFailed = false;
-        if (
-          originCenterPage !== null &&
-          !files.some(item => item.id === currentFile.id)
-        ) {
-          const restored = await loadDirectoryWindow(
-            originCenterPage,
-            { restore: true }
-          );
-          if (!restored) navigationFailed = true;
-          if (
-            requestId !== previewNavigationRequestId ||
-            previewFileId !== startingFileId
-          ) {
-            return;
-          }
-          images = previewImages();
-        }
-        let adjacent = adjacentPreviewImage(images, currentFile, step);
-        while (
-          !navigationFailed &&
-          !adjacent &&
-          (previewDirectoryBoundaryAvailable(step) || step > 0 && hasMore)
-        ) {
-          const windowMoved = await loadMoreForImagePreview(step);
-          if (
-            requestId !== previewNavigationRequestId ||
-            previewFileId !== startingFileId
-          ) {
-            return;
-          }
-          images = previewImages();
-          adjacent = adjacentPreviewImage(images, currentFile, step);
-          if (!windowMoved) {
-            navigationFailed = true;
-            break;
-          }
-        }
+        const adjacent = await findAdjacentPreviewImage(step, requestId);
+        if (requestId !== previewNavigationRequestId || previewFileId !== startingFileId) return;
         if (adjacent) {
           await openImagePreview(adjacent, {
             focusCloseButton: false,
             showThumbnail: false
           });
-        } else {
-          if (!navigationFailed) {
-            previewNavigationExhausted.add(step);
-          }
-          if (
-            originCenterPage !== null &&
-            currentDirectoryState().centerPage !== originCenterPage
-          ) {
-            // 连续窗口中没有相邻图片或请求失败时，把目录窗口恢复到
-            // 当前预览图片附近，避免它被逐出 files 后导航永久失效。
-            await loadDirectoryWindow(originCenterPage, { restore: true });
-          }
+          return;
         }
+        previewNavigationExhausted.add(step);
       } finally {
         if (requestId === previewNavigationRequestId) {
           previewNavigationPending = false;
@@ -6150,6 +6383,14 @@
 
     function setMobilePreviewToolbarVisible(visible) {
       const toolbar = document.getElementById('image-preview-toolbar');
+      if (mobileViewQuery.matches) {
+        toolbar.style.opacity = '1';
+        toolbar.style.visibility = 'visible';
+        const downloadButton = document.getElementById('btn-image-preview-download');
+        downloadButton.style.opacity = visible ? '1' : '0';
+        downloadButton.style.visibility = visible ? 'visible' : 'hidden';
+        return;
+      }
       toolbar.style.opacity = visible ? '1' : '0';
       toolbar.style.visibility = visible ? 'visible' : 'hidden';
     }
@@ -6176,6 +6417,7 @@
     function handleMobileImagePreviewPointerDown(event) {
       if (!mobileViewQuery.matches || !previewFileId || previewClosing ||
         mobilePreviewPageAnimating || mobilePreviewTransformAnimating) return;
+      if (event.target.closest('.image-preview-nav')) return;
       if (!document.getElementById('image-preview-action-sheet').classList.contains('hidden')) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -6290,6 +6532,7 @@
         gesture.state === 'long-press' || gesture.state === 'vertical') return;
       if (gesture.state === 'swipe') {
         previewSwipeOffsetX = deltaX;
+        startMobilePreviewNeighborLoad(previewSwipeOffsetX < 0 ? 'next' : 'previous');
         renderImagePreviewTransform();
         return;
       }
@@ -6332,9 +6575,11 @@
         gesture.swipeStartX = event.clientX;
         gesture.swipeStartOffset = overflowX;
         previewSwipeOffsetX = overflowX;
+        startMobilePreviewNeighborLoad(overflowX < 0 ? 'next' : 'previous');
       }
       if (gesture.state === 'swipe') {
         previewSwipeOffsetX = gesture.swipeStartOffset + event.clientX - gesture.swipeStartX;
+        startMobilePreviewNeighborLoad(previewSwipeOffsetX < 0 ? 'next' : 'previous');
       }
       renderImagePreviewTransform();
     }
@@ -6382,6 +6627,137 @@
       mobilePreviewAnimationFrame = requestAnimationFrame(tick);
     }
 
+    async function settleMobilePreviewTrack(
+      direction,
+      file,
+      requestId = previewNavigationRequestId,
+      startingFileId = previewFileId
+    ) {
+      if (
+        requestId !== previewNavigationRequestId ||
+        previewFileId !== startingFileId ||
+        previewClosing
+      ) return;
+      const track = document.getElementById('image-preview-track');
+      const stageWidth = document.getElementById('image-preview-stage').clientWidth;
+      const stride = stageWidth + MOBILE_PREVIEW_PAGE_GAP;
+      const target = file ? -stride - direction * stride : -stride;
+      const animation = track.animate(
+        [{ transform: getComputedStyle(track).transform }, { transform: `translate3d(${target}px,0,0)` }],
+        { duration: 220, easing: 'cubic-bezier(.22,.61,.36,1)' }
+      );
+      mobilePreviewPageAnimation = animation;
+      mobilePreviewPageAnimating = true;
+      await new Promise(resolve => {
+        animation.onfinish = resolve;
+        animation.oncancel = resolve;
+      });
+      if (
+        mobilePreviewPageAnimation !== animation ||
+        requestId !== previewNavigationRequestId ||
+        previewFileId !== startingFileId ||
+        previewClosing
+      ) return;
+      track.style.transform = `translate3d(${target}px,0,0)`;
+      animation.cancel();
+      mobilePreviewPageAnimation = null;
+      if (!file) {
+        previewSwipeOffsetX = 0;
+        mobilePreviewGesture = null;
+        mobilePreviewPageAnimating = false;
+        setMobilePreviewTrackPosition();
+        return;
+      }
+      rotateMobilePreviewTrack(direction);
+      previewSwipeOffsetX = 0;
+      previewZoomScale = IMAGE_PREVIEW_ZOOM_MIN;
+      previewPanX = 0;
+      previewPanY = 0;
+      mobilePreviewGesture = null;
+      previewFileId = file.id;
+      previewFile = file;
+      previewNavigationExhausted.clear();
+      try {
+        await openImagePreview(file, {
+          focusCloseButton: false,
+          showThumbnail: false,
+          preservePage: true
+        });
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== file.id ||
+          previewClosing
+        ) return;
+        const currentFile = previewFile;
+        fillMobilePreviewPage(
+          mobilePreviewPage('previous'),
+          currentFile ? adjacentPreviewImage(previewImages(), currentFile, -1) : null
+        );
+        fillMobilePreviewPage(
+          mobilePreviewPage('next'),
+          currentFile ? adjacentPreviewImage(previewImages(), currentFile, 1) : null
+        );
+      } finally {
+        if (
+          requestId === previewNavigationRequestId &&
+          previewFileId === file.id &&
+          !previewClosing
+        ) mobilePreviewPageAnimating = false;
+      }
+    }
+
+    async function finishMobilePreviewSwipe(deltaX, velocityX) {
+      if (mobilePreviewPageAnimating || !previewFileId || previewClosing) return;
+      const startingFileId = previewFileId;
+      const requestId = ++previewNavigationRequestId;
+      mobilePreviewPageAnimating = true;
+      try {
+        const stageWidth = document.getElementById('image-preview-stage').clientWidth;
+        const shouldPage = Math.abs(deltaX) >= stageWidth * MOBILE_PREVIEW_SWIPE_DISTANCE_RATIO ||
+          Math.abs(velocityX) > MOBILE_PREVIEW_SWIPE_VELOCITY;
+        if (!shouldPage) {
+          await settleMobilePreviewTrack(0, null, requestId, startingFileId);
+          return;
+        }
+        const direction = Math.abs(velocityX) > MOBILE_PREVIEW_SWIPE_VELOCITY
+          ? velocityX < 0 ? 1 : -1
+          : deltaX < 0 ? 1 : -1;
+        const page = mobilePreviewPage(direction > 0 ? 'next' : 'previous');
+        let file = files.find(item => item.id === page?.dataset.fileId) || null;
+        if (!file) {
+          file = await findAdjacentPreviewImage(direction, requestId);
+        }
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== startingFileId ||
+          previewClosing
+        ) return;
+        if (file && page && page.dataset.fileId !== file.id) fillMobilePreviewPage(page, file);
+        if (!file) {
+          await settleMobilePreviewTrack(0, null, requestId, startingFileId);
+          return;
+        }
+        startMobilePreviewNeighborLoad(direction > 0 ? 'next' : 'previous', file);
+        await settleMobilePreviewTrack(direction, file, requestId, startingFileId);
+      } catch (error) {
+        if (
+          requestId !== previewNavigationRequestId ||
+          previewFileId !== startingFileId ||
+          previewClosing
+        ) return;
+        if (!mobilePreviewPageAnimation) {
+          await settleMobilePreviewTrack(0, null, requestId, startingFileId);
+        }
+        throw error;
+      } finally {
+        if (
+          requestId === previewNavigationRequestId &&
+          previewFileId === startingFileId &&
+          !mobilePreviewPageAnimation
+        ) mobilePreviewPageAnimating = false;
+      }
+    }
+
     function handleMobileImagePreviewPointerEnd(event) {
       if (!mobileViewQuery.matches || !mobilePreviewPointers.has(event.pointerId)) return;
       const point = mobilePreviewPointers.get(event.pointerId);
@@ -6391,8 +6767,13 @@
       mobilePreviewPointers.delete(event.pointerId);
       if (event.type === 'pointercancel') {
         mobilePreviewPointers.clear();
+        const wasSwipe = mobilePreviewGesture?.state === 'swipe';
         mobilePreviewGesture = null;
         previewSwipeOffsetX = 0;
+        if (wasSwipe) {
+          void settleMobilePreviewTrack(0, null);
+          return;
+        }
         if (previewZoomScale < 1) animateMobilePreviewTo(1, 0, 0);
         else renderImagePreviewTransform();
         setMobilePreviewBackdrop(1);
@@ -6430,9 +6811,9 @@
         return;
       }
       if (mobilePreviewPointers.size) return;
-      mobilePreviewGesture = null;
       if (mobilePreviewLongPressTimer) clearTimeout(mobilePreviewLongPressTimer);
       if (gesture?.state === 'second-press' || gesture?.state === 'double-tap') {
+        mobilePreviewGesture = null;
         if (!previewImageBaseRect) return;
         if (previewZoomScale > 1) {
           animateMobilePreviewTo(1, 0, 0);
@@ -6452,6 +6833,7 @@
         return;
       }
       if (gesture?.state === 'pull') {
+        mobilePreviewGesture = null;
         const pullY = point.y - gesture.pullStartY;
         const elapsedSinceMove = performance.now() - gesture.lastTime;
         const duration = Math.max(1, elapsedSinceMove);
@@ -6482,52 +6864,11 @@
             ? 0
             : gesture.velocityX * Math.exp(-elapsedSinceMove / MOBILE_PREVIEW_VELOCITY_DECAY_MS)
           : (point.x - gesture.lastX) / duration * 1000;
-        previewSwipeOffsetX = 0;
-        renderImagePreviewTransform();
-        if (Math.abs(deltaX) > MOBILE_PREVIEW_SWIPE_DISTANCE ||
-          Math.abs(velocityX) > MOBILE_PREVIEW_SWIPE_VELOCITY) {
-          const direction = deltaX < 0 || velocityX < -MOBILE_PREVIEW_SWIPE_VELOCITY ? 1 : -1;
-          const image = document.getElementById('image-preview-content');
-          const stageWidth = document.getElementById('image-preview-stage').clientWidth;
-          const restoreTransform = image.style.transform;
-          const from = getComputedStyle(image).transform;
-          const offset = direction > 0
-            ? -(stageWidth + MOBILE_PREVIEW_PAGE_GAP)
-            : stageWidth + MOBILE_PREVIEW_PAGE_GAP;
-          const to = `translate3d(${previewPanX + offset}px,${previewPanY}px,0) scale(${previewZoomScale})`;
-          mobilePreviewPageAnimating = true;
-          const animation = image.animate(
-            [{ transform: from }, { transform: to }],
-            { duration: 180, easing: 'cubic-bezier(.22,.61,.36,1)' }
-          );
-          animation.onfinish = () => {
-            image.style.transform = to;
-            animation.cancel();
-            if (previewClosing) {
-              mobilePreviewPageAnimating = false;
-              return;
-            }
-            mobilePreviewPageEnterOffset = direction * (stageWidth + MOBILE_PREVIEW_PAGE_GAP);
-            const previousFileId = previewFileId;
-            void changePreviewImage(direction)
-              .catch(error => showToast(`切换图片失败：${error.message}`, 'error'))
-              .finally(() => {
-              if (previewFileId !== previousFileId || !previewFileId || previewClosing) return;
-              mobilePreviewPageAnimating = false;
-              mobilePreviewPageEnterOffset = 0;
-              const restoreAnimation = image.animate(
-                [{ transform: getComputedStyle(image).transform }, { transform: restoreTransform }],
-                { duration: 180, easing: 'cubic-bezier(.22,.61,.36,1)' }
-              );
-              restoreAnimation.onfinish = () => {
-                image.style.transform = restoreTransform;
-                restoreAnimation.cancel();
-              };
-              });
-          };
-        }
+        void finishMobilePreviewSwipe(deltaX, velocityX)
+          .catch(error => showToast(`切换图片失败：${error.message}`, 'error'));
         return;
       }
+      mobilePreviewGesture = null;
       if (gesture?.state === 'pan' || gesture?.state === 'long-scroll') {
         if (previewZoomScale < 1) {
           animateMobilePreviewTo(1, 0, 0);
@@ -6566,27 +6907,13 @@
           };
         }
         if (previewImageDimensions) updateMobilePreviewFit();
-        if (mobilePreviewPageEnterOffset) {
-          const image = event.currentTarget;
-          const from = `translate3d(${mobilePreviewPageEnterOffset}px,0,0) scale(1)`;
-          const to = image.style.transform;
-          mobilePreviewPageEnterOffset = 0;
-          image.style.transform = from;
-          const animation = image.animate(
-            [{ transform: from }, { transform: to }],
-            { duration: 200, easing: 'cubic-bezier(.22,.61,.36,1)' }
-          );
-          animation.onfinish = () => {
-            image.style.transform = to;
-            animation.cancel();
-          };
-        }
         if (previewHeroPending) animateImagePreviewEntrance();
       }
     }
 
     function handleImagePreviewError(event) {
       if (!previewFileId || event.currentTarget.dataset.fileId !== previewFileId) return;
+      if (event.currentTarget.dataset.previewStage === 'thumbnail') return;
       document.getElementById('image-preview-loading').classList.add('hidden');
       document.getElementById('image-preview-error').classList.remove('hidden');
       document.getElementById('image-preview-error-message').innerText =

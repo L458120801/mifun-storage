@@ -640,6 +640,9 @@ describe("HTTP 应用", () => {
     const anonymousTagUpdate = await app.inject({
       method: "PUT",
       url: "/api/files/2/tags",
+      headers: {
+        "x-storage-tokens": JSON.stringify({ "1": "storage-access-token" }),
+      },
       payload: { tags: ["red"] },
     });
     const anonymousStorageUnlock = await app.inject({
@@ -667,7 +670,7 @@ describe("HTTP 应用", () => {
       2n,
       ["red"],
       false,
-      {},
+      { "1": "storage-access-token" },
       false,
     );
   });

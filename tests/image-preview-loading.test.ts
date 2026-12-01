@@ -5,8 +5,19 @@ import { describe, expect, it, vi } from "vitest";
 const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8");
 const script = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].at(-1)![1]!;
 
-function createPreviewContext(cachedResponse: object, networkResponse: object) {
+function createPreviewContext(cachedResponse: object, networkResponse: object, mobile = false) {
   const elements = new Map<string, Record<string, unknown>>();
+  let decodeDetachedImage: () => Promise<void> = async () => {};
+  class DetachedImage {
+    src = "";
+
+    decode() {
+      return decodeDetachedImage();
+    }
+  }
+  const setDetachedImageDecode = (decode: () => Promise<void>) => {
+    decodeDetachedImage = decode;
+  };
   const element = (id: string) => {
     if (!elements.has(id)) {
       const attributes = new Map<string, string>();
@@ -31,6 +42,7 @@ function createPreviewContext(cachedResponse: object, networkResponse: object) {
     return elements.get(id)!;
   };
   const image = {
+    id: "image-preview-content",
     src: "",
     dataset: {} as Record<string, string>,
     style: {} as Record<string, string>,
@@ -41,6 +53,7 @@ function createPreviewContext(cachedResponse: object, networkResponse: object) {
       contains: vi.fn(() => false),
     },
     decode: vi.fn(async () => {}),
+    removeAttribute: vi.fn(),
   };
   elements.set("image-preview-content", image);
   const fetchContentResponse = vi.fn(async () => cachedResponse);
@@ -48,14 +61,16 @@ function createPreviewContext(cachedResponse: object, networkResponse: object) {
   const context = createContext({
     window: {
       location: { pathname: "/" },
-      matchMedia: () => ({ matches: false }),
+      matchMedia: () => ({ matches: mobile }),
       addEventListener: vi.fn(),
     },
     document: {
       documentElement: { dataset: { theme: "dark" } },
       getElementById: element,
+      querySelector: vi.fn(() => ({ style: {} })),
       addEventListener: vi.fn(),
     },
+    Image: DetachedImage,
     URL: {
       createObjectURL: vi.fn(() => "blob:screen-preview"),
       revokeObjectURL: vi.fn(),
@@ -76,12 +91,186 @@ function createPreviewContext(cachedResponse: object, networkResponse: object) {
     fetchContentResponse = mockFetchContentResponse;
     requireContentResponse = mockRequireContentResponse;
     previewFileId = 'image-1';
-    previewFile = { id: 'image-1', hasThumbnail: false };
+    previewFile = { id: 'image-1', hasThumbnail: false, contentToken: 'content-1' };
   `, context);
-  return { context, elements, image, fetchContentResponse, requireContentResponse };
+  return {
+    context,
+    elements,
+    image,
+    setDetachedImageDecode,
+    fetchContentResponse,
+    requireContentResponse,
+  };
 }
 
 describe("压缩预览进度", () => {
+  it("移动端横向拖动按手指位移移动轨道，并给空边界加阻尼", () => {
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    runInContext("document.getElementById('image-preview-track')", preview.context);
+    const track = preview.elements.get("image-preview-track")!;
+    const pages = ["previous", "current", "next"].map(direction => ({
+      dataset: { direction, fileId: direction === "next" ? "image-2" : "" },
+    }));
+    track.children = pages;
+
+    runInContext(`
+      previewImageBaseRect = { left: 0, top: 0, width: 360, height: 640 };
+      previewSwipeOffsetX = -120;
+      mobilePreviewGesture = { state: 'swipe' };
+      renderImagePreviewTransform();
+    `, preview.context);
+
+    expect((track.style as Record<string, string>).transform)
+      .toBe("translate3d(-496px, 0, 0)");
+    expect(preview.image.style.transform).toBe("translate3d(0px, 0px, 0) scale(1)");
+
+    pages[0]!.dataset.fileId = "";
+    runInContext(`
+      previewSwipeOffsetX = 200;
+      renderImagePreviewTransform();
+    `, preview.context);
+
+    expect((track.style as Record<string, string>).transform)
+      .toBe("translate3d(-306px, 0, 0)");
+  });
+
+  it("跨目录找到的相邻图片会在翻页吸附前开始预加载", async () => {
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    runInContext("document.getElementById('image-preview-track')", preview.context);
+    const track = preview.elements.get("image-preview-track")!;
+    const pages = ["previous", "current", "next"].map(direction => ({
+      dataset: { direction, fileId: "" },
+      querySelector: () => preview.image,
+    }));
+    track.children = pages;
+    const detachedFile = { id: "image-2", hasThumbnail: false };
+    const calls: string[] = [];
+    const mockFindAdjacentPreviewImage = vi.fn(async () => detachedFile);
+    const mockLoadScreenPreview = vi.fn(() => calls.push("load"));
+    const mockSettleMobilePreviewTrack = vi.fn(async () => calls.push("settle"));
+    Object.assign(preview.context, {
+      mockFindAdjacentPreviewImage,
+      mockLoadScreenPreview,
+      mockSettleMobilePreviewTrack,
+    });
+    runInContext(`
+      findAdjacentPreviewImage = mockFindAdjacentPreviewImage;
+      loadScreenPreview = mockLoadScreenPreview;
+      settleMobilePreviewTrack = mockSettleMobilePreviewTrack;
+    `, preview.context);
+
+    await runInContext("finishMobilePreviewSwipe(-200, 0)", preview.context);
+
+    expect(pages[2]!.dataset.fileId).toBe(detachedFile.id);
+    expect(mockFindAdjacentPreviewImage).toHaveBeenCalledWith(1, expect.any(Number));
+    expect(mockLoadScreenPreview).toHaveBeenCalledWith(detachedFile, true, preview.image, true);
+    expect(calls).toEqual(["load", "settle"]);
+  });
+
+  it("关闭并重新打开同一图片后忽略尚未完成的旧翻页手势", async () => {
+    let resolveAdjacent = (_file: object) => {};
+    const adjacentPromise = new Promise<object>(resolve => {
+      resolveAdjacent = resolve;
+    });
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    runInContext("document.getElementById('image-preview-track')", preview.context);
+    const track = preview.elements.get("image-preview-track")!;
+    track.children = ["previous", "current", "next"].map(direction => ({
+      dataset: { direction, fileId: "" },
+      querySelector: () => preview.image,
+    }));
+    const mockFindAdjacentPreviewImage = vi.fn(() => adjacentPromise);
+    const mockStartMobilePreviewNeighborLoad = vi.fn();
+    const mockSettleMobilePreviewTrack = vi.fn(async () => {});
+    Object.assign(preview.context, {
+      mockFindAdjacentPreviewImage,
+      mockStartMobilePreviewNeighborLoad,
+      mockSettleMobilePreviewTrack,
+    });
+    runInContext(`
+      findAdjacentPreviewImage = mockFindAdjacentPreviewImage;
+      startMobilePreviewNeighborLoad = mockStartMobilePreviewNeighborLoad;
+      settleMobilePreviewTrack = mockSettleMobilePreviewTrack;
+    `, preview.context);
+
+    const swipe = runInContext("finishMobilePreviewSwipe(-200, 0)", preview.context) as Promise<void>;
+    expect(mockFindAdjacentPreviewImage).toHaveBeenCalledOnce();
+    runInContext(`
+      previewNavigationRequestId++;
+      previewClosing = false;
+      mobilePreviewPageAnimating = false;
+    `, preview.context);
+    resolveAdjacent({ id: "image-2", hasThumbnail: false });
+    await swipe;
+
+    expect(mockStartMobilePreviewNeighborLoad).not.toHaveBeenCalled();
+    expect(mockSettleMobilePreviewTrack).not.toHaveBeenCalled();
+    expect(track.children[2]!.dataset.fileId).toBe("");
+    expect(runInContext("mobilePreviewPageAnimating", preview.context)).toBe(false);
+  });
+
+  it("页面复用使加载请求 ID 过期后会重新发起压缩预览加载", async () => {
+    let resolveFirstProbe = (_response: object) => {};
+    const firstProbe = new Promise<object>(resolve => {
+      resolveFirstProbe = resolve;
+    });
+    const cachedPreview = {
+      ok: true,
+      headers: {
+        get: (name: string) => ({
+          "x-image-width": "2400",
+          "x-image-height": "3600",
+        })[name as "x-image-width" | "x-image-height"],
+      },
+      blob: async () => new Blob([new Uint8Array(4)], { type: "image/webp" }),
+    };
+    const preview = createPreviewContext({ ok: false }, {});
+    preview.fetchContentResponse
+      .mockImplementationOnce(async () => firstProbe)
+      .mockResolvedValueOnce(cachedPreview);
+
+    const oldLoad = runInContext("loadScreenPreview(previewFile)", preview.context) as Promise<boolean>;
+    preview.image.dataset.previewRequestId = "recycled-page-request";
+    const currentLoad = runInContext("loadScreenPreview(previewFile)", preview.context) as Promise<boolean>;
+    resolveFirstProbe({ ok: false });
+
+    await expect(oldLoad).resolves.toBe(false);
+    await expect(currentLoad).resolves.toBe(true);
+    expect(preview.fetchContentResponse).toHaveBeenCalledTimes(2);
+    expect(preview.image.src).toBe("blob:screen-preview");
+  });
+
+  it("回收相邻页时清除图片留下的缩放和平移样式", () => {
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    Object.assign(preview.image.style, {
+      left: "20px",
+      top: "40px",
+      width: "360px",
+      height: "640px",
+      transform: "translate3d(40px, 20px, 0) scale(2)",
+      transformOrigin: "top left",
+      opacity: "0",
+    });
+
+    runInContext(`
+      fillMobilePreviewPage({
+        dataset: {},
+        querySelector: () => document.getElementById('image-preview-content')
+      }, null);
+    `, preview.context);
+
+    expect(preview.image.style).toMatchObject({
+      left: "",
+      top: "",
+      width: "",
+      height: "",
+      transform: "",
+      transformOrigin: "",
+      opacity: "",
+    });
+    expect(preview.image.classList.remove).toHaveBeenCalledWith("is-zoomed", "is-dragging");
+  });
+
   it("按接收字节更新进度，并在图片解码完成后显示绿色完成态", async () => {
     let resolveDecode = () => {};
     let markDecodeStarted = () => {};
@@ -116,7 +305,8 @@ describe("压缩预览进度", () => {
     };
     const cachedResponse = { ok: false };
     const preview = createPreviewContext(cachedResponse, networkResponse);
-    preview.image.decode = vi.fn(() => {
+    preview.image.src = "blob:thumbnail";
+    preview.setDetachedImageDecode(() => {
       markDecodeStarted();
       return decoded;
     });
@@ -126,12 +316,14 @@ describe("压缩预览进度", () => {
 
     const progress = preview.elements.get("image-preview-screen-progress")!;
     const arc = preview.elements.get("image-preview-screen-progress-arc")!;
+    expect(preview.image.src).toBe("blob:thumbnail");
     expect((progress.attributes as Map<string, string>).get("aria-valuenow")).toBe("99");
     expect((arc.style as Record<string, string>).strokeDashoffset).not.toBe("0");
 
     resolveDecode();
     await expect(loading).resolves.toBe(true);
 
+    expect(preview.image.src).toBe("blob:screen-preview");
     expect((progress.attributes as Map<string, string>).get("aria-valuenow")).toBe("100");
     expect((arc.attributes as Map<string, string>).get("stroke")).toBe("#10B981");
     expect((preview.elements.get("image-preview-screen-progress-check")!.classList as {
@@ -155,6 +347,7 @@ describe("压缩预览进度", () => {
       blob: async () => new Blob([new Uint8Array(4)], { type: "image/webp" }),
     };
     const preview = createPreviewContext(cachedResponse, {});
+    runInContext("previewFile.hasThumbnail = true", preview.context);
 
     await expect(
       runInContext("loadScreenPreview(previewFile)", preview.context) as Promise<boolean>
@@ -162,9 +355,97 @@ describe("压缩预览进度", () => {
 
     expect(preview.fetchContentResponse).toHaveBeenCalledOnce();
     expect(preview.requireContentResponse).not.toHaveBeenCalled();
+    expect(preview.image.decode).not.toHaveBeenCalled();
+    expect(preview.image.src).toBe("blob:screen-preview");
     expect(preview.elements.has("image-preview-screen-progress")).toBe(false);
     expect(html).not.toContain("btn-image-preview-original");
     expect(script).not.toContain("function viewOriginalImage");
+  });
+
+  it("缓存未命中时先展示缩略图，压缩预览解码完成后再替换", async () => {
+    let resolveThumbnailDecode = () => {};
+    let markThumbnailDecodeStarted = () => {};
+    const thumbnailDecoded = new Promise<void>(resolve => {
+      resolveThumbnailDecode = resolve;
+    });
+    const thumbnailDecodeStarted = new Promise<void>(resolve => {
+      markThumbnailDecodeStarted = resolve;
+    });
+    let resolvePreviewDecode = () => {};
+    let markPreviewDecodeStarted = () => {};
+    const previewDecoded = new Promise<void>(resolve => {
+      resolvePreviewDecode = resolve;
+    });
+    const previewDecodeStarted = new Promise<void>(resolve => {
+      markPreviewDecodeStarted = resolve;
+    });
+    const networkResponse = {
+      headers: {
+        get: (name: string) => ({
+          "content-length": "4",
+          "x-image-width": "2400",
+          "x-image-height": "3600",
+        })[name as "content-length" | "x-image-width" | "x-image-height"],
+      },
+      body: {
+        getReader: () => {
+          let readCount = 0;
+          return {
+            read: vi.fn(async () => {
+              readCount++;
+              return readCount === 1
+                ? { done: false, value: new Uint8Array(4) }
+                : { done: true, value: undefined };
+            }),
+          };
+        },
+      },
+    };
+    const preview = createPreviewContext({ ok: false }, networkResponse);
+    runInContext("previewFile.hasThumbnail = true", preview.context);
+    preview.image.decode = vi.fn(() => {
+      markThumbnailDecodeStarted();
+      return thumbnailDecoded;
+    });
+    preview.setDetachedImageDecode(() => {
+      markPreviewDecodeStarted();
+      return previewDecoded;
+    });
+
+    const loading = runInContext(
+      "loadScreenPreview(previewFile, true)",
+      preview.context,
+    ) as Promise<boolean>;
+    await thumbnailDecodeStarted;
+
+    expect(preview.image.src).toContain("/thumbnail");
+    expect(preview.requireContentResponse).not.toHaveBeenCalled();
+
+    resolveThumbnailDecode();
+    await previewDecodeStarted;
+
+    expect(preview.image.src).toContain("/thumbnail");
+    expect(preview.requireContentResponse).toHaveBeenCalledOnce();
+    expect((preview.elements.get("image-preview-screen-progress")!.classList as {
+      remove: ReturnType<typeof vi.fn>;
+    }).remove).toHaveBeenCalledWith("invisible");
+
+    resolvePreviewDecode();
+    await expect(loading).resolves.toBe(true);
+    expect(preview.image.src).toBe("blob:screen-preview");
+  });
+
+  it("移动端手势隐藏下载按钮时仍保持进度环所在工具栏可见", () => {
+    const preview = createPreviewContext({ ok: false }, {}, true);
+    runInContext("setScreenPreviewProgress(0); setMobilePreviewToolbarVisible(false)", preview.context);
+
+    expect((preview.elements.get("image-preview-toolbar")!.style as Record<string, string>))
+      .toMatchObject({ opacity: "1", visibility: "visible" });
+    expect((preview.elements.get("btn-image-preview-download")!.style as Record<string, string>))
+      .toMatchObject({ opacity: "0", visibility: "hidden" });
+    expect((preview.elements.get("image-preview-screen-progress")!.classList as {
+      remove: ReturnType<typeof vi.fn>;
+    }).remove).toHaveBeenCalledWith("invisible");
   });
 
   it("缓存探测抛错时继续网络请求，并在等待响应期间显示进度环", async () => {

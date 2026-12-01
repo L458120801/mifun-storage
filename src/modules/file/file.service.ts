@@ -301,7 +301,7 @@ export class FileService {
     const file = await this.requireEntry(id);
     await this.requireStorageAccess(
       file.storageLocationId,
-      "write",
+      "read",
       isAdmin,
       storageAccessTokens?.[file.storageLocationId.toString()],
       bypassPassword,
@@ -747,6 +747,7 @@ export class FileService {
           createWriteStream(destination, { flags: "wx", mode: 0o600 }),
         );
       },
+      { permanent: true },
     );
     const thumbnailStat = await stat(thumbnailPath);
     return {

@@ -484,7 +484,7 @@ describe("FileService", () => {
     });
   });
 
-  it("匿名只读位置不能修改标签，可写位置可以修改", async () => {
+  it("匿名用户可为可访问位置改标签，但密码和隐藏位置仍受访问控制", async () => {
     const repository = new MemoryRepository();
     const service = new FileService(repository, new FakeTelegram());
     repository.files.set(1n, {
@@ -500,19 +500,72 @@ describe("FileService", () => {
     repository.storageLocations.get(1n)!.anonymousAccess = "read";
     await expect(
       service.setFileTags(1n, ["blue"], false),
-    ).rejects.toMatchObject({
-      statusCode: 403,
-      code: "STORAGE_LOCATION_FORBIDDEN",
-    });
-
-    repository.storageLocations.get(1n)!.anonymousAccess = "write";
-    await expect(
-      service.setFileTags(1n, ["blue"], false),
     ).resolves.toMatchObject({
       tags: [{ slug: "blue" }],
     });
     await expect(
-      service.setFileTags(1n, ["red"], true),
+      service.setFileTags(1n, [], false),
+    ).resolves.toMatchObject({
+      tags: [],
+    });
+
+    const protectedLocation = await service.createStorageLocation({
+      name: "受保护资料",
+      anonymousAccess: "read",
+      password: "rice-1234",
+    });
+    const protectedLocationId = BigInt(protectedLocation.id);
+    repository.files.set(2n, {
+      ...record({
+        id: 2n,
+        name: "受保护.txt",
+        type: "file",
+        storageLocationId: protectedLocationId,
+      }),
+      telegram: null,
+    });
+    await expect(
+      service.setFileTags(2n, ["red"], false),
+    ).rejects.toMatchObject({
+      statusCode: 401,
+      code: "STORAGE_PASSWORD_REQUIRED",
+    });
+    const storageToken = await service.unlockStorageLocation(
+      protectedLocationId,
+      "rice-1234",
+    );
+    await expect(
+      service.setFileTags(
+        2n,
+        ["red"],
+        false,
+        { [protectedLocation.id]: storageToken },
+      ),
+    ).resolves.toMatchObject({
+      tags: [{ slug: "red" }],
+    });
+
+    const hiddenLocation = await service.createStorageLocation({
+      name: "隐藏资料",
+      anonymousAccess: "hidden",
+    });
+    repository.files.set(3n, {
+      ...record({
+        id: 3n,
+        name: "隐藏.txt",
+        type: "file",
+        storageLocationId: BigInt(hiddenLocation.id),
+      }),
+      telegram: null,
+    });
+    await expect(
+      service.setFileTags(3n, ["red"], false),
+    ).rejects.toMatchObject({
+      statusCode: 404,
+      code: "STORAGE_LOCATION_NOT_FOUND",
+    });
+    await expect(
+      service.setFileTags(3n, ["red"], true),
     ).resolves.toMatchObject({
       tags: [{ slug: "red" }],
     });
